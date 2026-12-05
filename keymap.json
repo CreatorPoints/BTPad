@@ -1,0 +1,31 @@
+{
+  "device_by_id": "/dev/input/by-id/usb-LiteOn_Lenovo_Essential_Wired_Combo-event-kbd",
+  "device_name_match": "Lenovo",
+  "bindings": {
+    "KEY_W": "LS_UP",
+    "KEY_S": "LS_DOWN",
+    "KEY_A": "LS_LEFT",
+    "KEY_D": "LS_RIGHT",
+    "KEY_UP": "RS_UP",
+    "KEY_DOWN": "RS_DOWN",
+    "KEY_LEFT": "RS_LEFT",
+    "KEY_RIGHT": "RS_RIGHT",
+    "KEY_J": "A",
+    "KEY_K": "B",
+    "KEY_L": "X",
+    "KEY_I": "Y",
+    "KEY_E": "L1",
+    "KEY_Q": "L2",
+    "KEY_SPACE": "R1",
+    "KEY_LEFTSHIFT": "R1",
+    "KEY_U": "R2",
+    "KEY_O": "START",
+    "KEY_BACKSPACE": "SELECT",
+    "KEY_TAB": "THUMBL",
+    "KEY_H": "THUMBR",
+    "KEY_1": "DPAD_UP",
+    "KEY_2": "DPAD_DOWN",
+    "KEY_3": "DPAD_LEFT",
+    "KEY_4": "DPAD_RIGHT"
+  }
+}
