@@ -167,10 +167,11 @@ def main():
     signal.signal(signal.SIGTERM, handle_signal)
 
     try:
+        _ensure_bluez_ready(args.auto_setup)
         try:
             server.start()
         except BluezInputConflictError:
-            _ensure_bluez_ready(args.auto_setup)
+            enable_gamepad_mode()
             server.start()
 
         while not stop_requested.is_set():

@@ -4,6 +4,7 @@ import selectors
 import socket
 import subprocess
 import threading
+import time
 import dbus
 import dbus.mainloop.glib
 import dbus.service
@@ -152,7 +153,20 @@ class BluetoothGamepadServer:
         self._protocol_mode = 1
         self._idle_rate = 0
 
+    def _set_adapter_prop(self, name, value, retries=10):
+        for attempt in range(retries):
+            try:
+                self._adapter_props.Set("org.bluez.Adapter1", name, value)
+                return
+            except dbus.DBusException as exc:
+                err = exc.get_dbus_name() or ""
+                if err in ("org.bluez.Error.Busy", "org.bluez.Error.InProgress") and attempt < retries - 1:
+                    time.sleep(0.3)
+                    continue
+                raise
+
     def start(self):
+        self._stop_event.clear()
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         dbus.mainloop.glib.threads_init()
         self._bus = dbus.SystemBus()
@@ -170,12 +184,13 @@ class BluetoothGamepadServer:
         self._adapter_addr = str(self._adapter_props.Get("org.bluez.Adapter1", "Address"))
         self._orig_class = _read_adapter_class(self._adapter_name)
 
-        self._adapter_props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
-        self._adapter_props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
-        self._adapter_props.Set("org.bluez.Adapter1", "PairableTimeout", dbus.UInt32(0))
-        self._adapter_props.Set("org.bluez.Adapter1", "Alias", dbus.String(self.device_name))
-        self._adapter_props.Set("org.bluez.Adapter1", "DiscoverableTimeout", dbus.UInt32(0))
-        self._adapter_props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+        if not bool(self._adapter_props.Get("org.bluez.Adapter1", "Powered")):
+            self._set_adapter_prop("Powered", dbus.Boolean(True))
+        self._set_adapter_prop("Pairable", dbus.Boolean(True))
+        self._set_adapter_prop("PairableTimeout", dbus.UInt32(0))
+        self._set_adapter_prop("Alias", dbus.String(self.device_name))
+        self._set_adapter_prop("DiscoverableTimeout", dbus.UInt32(0))
+        self._set_adapter_prop("Discoverable", dbus.Boolean(True))
         _set_adapter_class(self._adapter_name, GAMEPAD_CLASS)
 
         self._profile_mgr = dbus.Interface(

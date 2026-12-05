@@ -23,16 +23,25 @@ def is_gamepad_bluez_configured():
     return False
 
 
-def _wait_for_bluez(timeout=10.0):
+def _wait_for_bluez(timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             bus = dbus.SystemBus()
-            bus.get_object("org.bluez", "/org/bluez")
-            return
+            obj_mgr = dbus.Interface(
+                bus.get_object("org.bluez", "/"),
+                "org.freedesktop.DBus.ObjectManager",
+            )
+            objects = obj_mgr.GetManagedObjects()
+            for _, interfaces in objects.items():
+                adapter = interfaces.get("org.bluez.Adapter1")
+                if adapter is not None and bool(adapter.get("Powered", False)):
+                    time.sleep(0.3)
+                    return
         except dbus.DBusException:
-            time.sleep(0.25)
-    raise TimeoutError("Timed out waiting for BlueZ service to restart")
+            pass
+        time.sleep(0.25)
+    raise TimeoutError("Timed out waiting for BlueZ adapter to become ready")
 
 
 def enable_gamepad_mode():
