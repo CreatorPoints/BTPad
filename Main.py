@@ -39,10 +39,10 @@ def _print_controls(bindings):
     print(f"  Cross / Slide (B)   : {fmt('B')}")
     print(f"  Shoot / Clear (X)   : {fmt('X')}")
     print(f"  Through Ball (Y)    : {fmt('Y')}")
-    print(f"  Sprint / Dash (R1)  : {fmt('R1')}")
+    print(f"  Sprint / Dash (R2)  : {fmt('R2')}")
     print(f"  Cursor / 1-2 (L1)   : {fmt('L1')}")
     print(f"  Match-up / Shield(L2): {fmt('L2')}")
-    print(f"  CloseCtrl/Stun (R2) : {fmt('R2')}")
+    print(f"  CloseCtrl/Mod (R1)  : {fmt('R1')}")
     print(f"  D-Pad Mentality     : {fmt('DPAD_UP')}/{fmt('DPAD_DOWN')}/{fmt('DPAD_LEFT')}/{fmt('DPAD_RIGHT')}")
     print(f"  Pause / Select      : {fmt('START')} / {fmt('SELECT')}")
     print("  Quit                : Ctrl+C on laptop keyboard\n")
@@ -53,16 +53,16 @@ def _run_self_test(keymap_path):
     state = GamepadState()
     assert len(HID_REPORT_DESCRIPTOR) == 90
 
-    state.apply_actions(["LS_UP", "LS_RIGHT", "R1"])
+    state.apply_actions(["LS_UP", "LS_RIGHT", "R2"])
     pkt = state.to_interrupt_packet()
     assert len(pkt) == 11
     assert pkt[0] == 0xA1 and pkt[1] == 0x01
     assert state.lx == 255 and state.ly == 0
-    assert (state.buttons & (1 << 7)) != 0
-
-    state.apply_actions(["R2", "X"])
-    assert state.r2_axis == 255
     assert (state.buttons & (1 << 9)) != 0
+    assert state.r2_axis == 255
+
+    state.apply_actions(["R1", "X"])
+    assert (state.buttons & (1 << 7)) != 0
     assert (state.buttons & (1 << 3)) != 0
 
     state.apply_actions(["L2", "A"])

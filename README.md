@@ -29,10 +29,10 @@ Only the external USB keyboard is grabbed while connected; your built-in laptop 
 | Lofted Pass / Cross / Slide Tackle | `K` | `B` / Circle |
 | Shoot / Clear / Teammate Pressure | `L` | `X` / Square |
 | Through Ball | `I` | `Y` / Triangle |
-| Sprint / Dash | `Space` or `Left Shift` | `R1` / `RB` |
+| Sprint / Dash | `Space` | `R2` / `RT` |
 | Cursor Switch / 1-2 Run | `E` | `L1` / `LB` |
 | Match-up / Shield Ball | `Q` | `L2` / `LT` |
-| Close Control / Stunning Shot & Pass | `U` | `R2` / `RT` |
+| Close Control / Modifier | `U` | `R1` / `RB` |
 | Attack / Defense Mentality | `1` `2` `3` `4` | D-Pad |
 | Pause / Select | `O` / `Backspace` | `Start` / `Select` |
 | L3 / R3 | `Tab` / `H` | `L3` / `R3` |
