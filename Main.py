@@ -4,14 +4,8 @@ import resource
 import signal
 import sys
 import threading
-from bluez_setup import (
-    enable_gamepad_mode,
-    is_gamepad_bluez_configured,
-    restore_normal_mode,
-)
-from bt_hid import BluetoothGamepadServer, BluezInputConflictError
+from deps import ensure_dependencies, missing_dependencies
 from hid_descriptor import HID_REPORT_DESCRIPTOR, GamepadState
-from input_reader import KeyboardController, find_keyboard_device, load_keymap
 
 DEFAULT_KEYMAP_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keymap.json")
 
@@ -49,6 +43,8 @@ def _print_controls(bindings):
 
 
 def _run_self_test(keymap_path):
+    from input_reader import load_keymap
+
     config = load_keymap(keymap_path)
     state = GamepadState()
     assert len(HID_REPORT_DESCRIPTOR) == 90
@@ -77,23 +73,24 @@ def _run_self_test(keymap_path):
     assert state.lx == 128 and state.ly == 128 and state.rx == 128 and state.ry == 128
     assert state.hat == 8 and state.buttons == 0 and state.l2_axis == 0 and state.r2_axis == 0
 
+    assert not missing_dependencies()
     print(f"Self-test passed: {len(config['code_map'])} key bindings verified, 11-byte HID report OK.")
     return 0
 
 
-def _ensure_bluez_ready(auto_setup):
-    if is_gamepad_bluez_configured():
+def _ensure_bluez_ready(auto_setup, enable_fn, is_configured_fn):
+    if is_configured_fn():
         return
     if auto_setup:
         print("Configuring BlueZ (--noplugin=input) for Bluetooth HID Gamepad...")
-        enable_gamepad_mode()
+        enable_fn()
         return
     answer = input(
         "BlueZ input plugin must be disabled (--noplugin=input) to emulate a Bluetooth Gamepad.\n"
         "Apply temporary systemd drop-in and restart bluetooth now? [Y/n]: "
     ).strip().lower()
     if answer in ("", "y", "yes"):
-        enable_gamepad_mode()
+        enable_fn()
     else:
         raise RuntimeError("BlueZ setup declined. Run with --setup-bluez or enable manually.")
 
@@ -109,8 +106,25 @@ def main():
     parser.add_argument("--auto-setup", action="store_true")
     parser.add_argument("--setup-bluez", action="store_true")
     parser.add_argument("--restore-bluez", action="store_true")
+    parser.add_argument("--install-deps", action="store_true")
+    parser.add_argument("--no-install-deps", action="store_true")
     parser.add_argument("--test", action="store_true")
     args = parser.parse_args()
+
+    if args.install_deps:
+        ensure_dependencies(force=True)
+        return 0
+
+    if not args.no_install_deps:
+        ensure_dependencies(force=False)
+
+    from bluez_setup import (
+        enable_gamepad_mode,
+        is_gamepad_bluez_configured,
+        restore_normal_mode,
+    )
+    from bt_hid import BluetoothGamepadServer, BluezInputConflictError
+    from input_reader import KeyboardController, find_keyboard_device, load_keymap
 
     if args.test:
         return _run_self_test(args.keymap)
@@ -167,7 +181,7 @@ def main():
     signal.signal(signal.SIGTERM, handle_signal)
 
     try:
-        _ensure_bluez_ready(args.auto_setup)
+        _ensure_bluez_ready(args.auto_setup, enable_gamepad_mode, is_gamepad_bluez_configured)
         try:
             server.start()
         except BluezInputConflictError:

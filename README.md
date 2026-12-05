@@ -6,7 +6,7 @@ Only the external USB keyboard is grabbed while connected; your built-in laptop 
 
 ## Quick Start
 
-1. Run in terminal:
+1. Clone and run in terminal (automatically installs `python3-dbus`, `python3-gi`, `python3-evdev`, and `bluez` if missing on `apt`, `dnf`, `pacman`, or `zypper`):
    ```bash
    sudo python3 Main.py
    ```

@@ -2,14 +2,19 @@ import os
 import subprocess
 import time
 import dbus
+from deps import find_bluetoothd_binary
 
 DROPIN_DIR = "/etc/systemd/system/bluetooth.service.d"
 DROPIN_FILE = os.path.join(DROPIN_DIR, "btgamepad.conf")
-DROPIN_CONTENT = (
-    "[Service]\n"
-    "ExecStart=\n"
-    "ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=input\n"
-)
+
+
+def _dropin_content():
+    bluetoothd_bin = find_bluetoothd_binary() or "/usr/libexec/bluetooth/bluetoothd"
+    return (
+        "[Service]\n"
+        "ExecStart=\n"
+        f"ExecStart={bluetoothd_bin} --noplugin=input\n"
+    )
 
 
 def is_gamepad_bluez_configured():
@@ -50,7 +55,7 @@ def enable_gamepad_mode():
 
     os.makedirs(DROPIN_DIR, mode=0o755, exist_ok=True)
     with open(DROPIN_FILE, "w", encoding="utf-8") as handle:
-        handle.write(DROPIN_CONTENT)
+        handle.write(_dropin_content())
     os.chmod(DROPIN_FILE, 0o644)
 
     subprocess.run(["systemctl", "daemon-reload"], check=True)
