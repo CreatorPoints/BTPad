@@ -3,6 +3,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+
 import gi
 
 gi.require_version("Gdk", "3.0")
@@ -10,928 +12,1001 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from btplay.bluez_setup import get_bluez_status
-from btplay.companion import discover_companion_devices, validate_pairing_code
-from btplay.config import (
-    list_custom_profiles,
-    load_config,
-    resolve_keymap,
-    save_config,
-)
+from btplay.bt_hid import list_bonded_phones
+from btplay.config import list_custom_profiles, load_config, resolve_keymap, save_config
 from btplay.devices import discover_keyboards, discover_mice
-from btplay.display import (
-    connect_wifi_device,
-    detect_wifi_band,
-    find_scrcpy_binary,
-    get_scrcpy_version,
-    pair_wifi_device,
-)
-from btplay.presets import PRESETS, default_bt_name, list_presets
+from btplay.display import check_adb_usb_device, find_scrcpy_binary, get_scrcpy_version
+from btplay.presets import PRESETS, default_bt_name
 
-CSS_BYTES = b"""
-textview.btplay-log,
-textview.btplay-log text {
-    font-family: monospace;
-    font-size: 10pt;
-    background-color: #16181d;
-    color: #e6edf3;
+
+APP_CSS = """
+window {
+    background-color: @theme_bg_color;
 }
-textview.btplay-log {
-    padding: 8px;
+.hero-card {
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    border-radius: 12px;
+    padding: 16px 20px;
 }
-.btplay-status-pill {
-    padding: 3px 10px;
+.panel-card {
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.12);
+    border-radius: 10px;
+    padding: 16px 18px;
+}
+.card-title {
+    font-weight: 700;
+    font-size: 1.02em;
+}
+.hero-title {
+    font-weight: 700;
+    font-size: 1.15em;
+}
+.dim-note {
+    font-size: 0.9em;
+    opacity: 0.72;
+}
+.pill {
     border-radius: 999px;
-    font-weight: bold;
-    font-size: 9pt;
-    background-color: rgba(128, 128, 128, 0.2);
+    padding: 4px 12px;
+    font-size: 0.85em;
+    font-weight: 700;
+}
+.pill-ready {
+    background-color: alpha(#2ec27e, 0.18);
+    color: #26a269;
+    border: 1px solid alpha(#2ec27e, 0.45);
+}
+.pill-active {
+    background-color: alpha(#3584e4, 0.18);
+    color: #1c71d8;
+    border: 1px solid alpha(#3584e4, 0.45);
+}
+.pill-warn {
+    background-color: alpha(#e5a50a, 0.18);
+    color: #b5835a;
+    border: 1px solid alpha(#e5a50a, 0.45);
+}
+.pill-error {
+    background-color: alpha(#e01b24, 0.18);
+    color: #c01c28;
+    border: 1px solid alpha(#e01b24, 0.45);
+}
+.pill-muted {
+    background-color: alpha(@theme_fg_color, 0.08);
+    color: alpha(@theme_fg_color, 0.78);
+    border: 1px solid alpha(@theme_fg_color, 0.16);
+}
+.usb-banner-ok {
+    background-color: alpha(#2ec27e, 0.12);
+    border: 1px solid alpha(#2ec27e, 0.35);
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.usb-banner-warn {
+    background-color: alpha(#e5a50a, 0.12);
+    border: 1px solid alpha(#e5a50a, 0.35);
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.usb-banner-muted {
+    background-color: alpha(@theme_fg_color, 0.05);
+    border: 1px solid alpha(@theme_fg_color, 0.12);
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.log-frame {
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    border-radius: 10px;
+}
+.log-view, .log-view text {
+    background-color: #13161b;
+    color: #dce3ec;
+    font-family: monospace;
+    font-size: 0.9em;
+}
+button.start-btn {
+    border-radius: 8px;
+    padding: 8px 22px;
+    font-weight: 700;
 }
 """
 
 
-def _ellipsize_combo(combo):
-    for cell in combo.get_cells():
-        if isinstance(cell, Gtk.CellRendererText):
-            cell.set_property("ellipsize", Pango.EllipsizeMode.END)
-            cell.set_property("max-width-chars", 34)
+def _cli_executable():
+    btplay_bin = shutil.which("btplay")
+    if btplay_bin:
+        return [btplay_bin]
+    return [sys.executable, "-m", "btplay"]
 
 
-def _resolve_cli_exec():
-    if os.path.isfile("/usr/local/bin/btplay") and os.access("/usr/local/bin/btplay", os.X_OK):
-        return ["/usr/local/bin/btplay"]
-    exe = shutil.which("btplay")
-    if exe:
-        return [exe]
-    main_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
-    return [sys.executable, main_script]
+def _wrap_privileged(command, euid=None, pkexec_bin=None, sudo_bin=None):
+    if euid is None:
+        euid = os.geteuid()
+    if euid == 0:
+        return list(command)
+    pkexec = shutil.which("pkexec") if pkexec_bin is None else pkexec_bin
+    if pkexec:
+        return [pkexec] + list(command)
+    sudo = shutil.which("sudo") if sudo_bin is None else sudo_bin
+    if sudo:
+        return [sudo] + list(command)
+    return list(command)
 
 
 def _build_start_command(
     preset,
-    kbd_path,
-    mouse_path,
-    grab,
-    auto_setup,
-    display_enabled,
-    screen_off,
-    audio,
-    fullscreen,
-    max_fps,
-    bit_rate,
-    serial,
-    max_size="",
-    video_codec="",
-    wifi_target="",
-    tuning="auto",
-    display_source="scrcpy",
-    companion_code="",
-    companion_target="",
+    keyboard=None,
+    mouse=None,
+    grab=True,
+    auto_setup=True,
+    display_enabled=False,
+    display_screen_off=True,
+    display_audio=True,
+    display_fullscreen=False,
+    display_max_fps=60,
+    display_bit_rate="8M",
+    display_max_size=0,
+    display_video_codec="h264",
+    display_serial=None,
 ):
-    cmd = [*_resolve_cli_exec(), "start", "--preset", preset, "--stdin-stop"]
-    if kbd_path:
-        cmd.extend(["--device", kbd_path])
-    if mouse_path:
-        cmd.extend(["--mouse", mouse_path])
+    cmd = _cli_executable() + [
+        "start",
+        "--preset",
+        preset,
+        "--stdin-stop",
+    ]
+    if keyboard:
+        cmd.extend(["--device", keyboard])
+    if mouse:
+        cmd.extend(["--mouse", mouse])
     if not grab:
         cmd.append("--no-grab")
     if auto_setup:
         cmd.append("--auto-setup")
     if display_enabled:
-        if display_source == "companion":
-            cmd.extend(["--companion", "--code", str(companion_code)])
-            if companion_target:
-                cmd.extend(["--target", str(companion_target)])
-            if not audio:
-                cmd.append("--no-audio")
-            if fullscreen:
-                cmd.append("--fullscreen")
-            if tuning and tuning != "auto":
-                cmd.extend(["--tuning", str(tuning)])
-            return cmd
         cmd.append("--display")
-        if not screen_off:
+        if not display_screen_off:
             cmd.append("--keep-screen-on")
-        if not audio:
+        if not display_audio:
             cmd.append("--no-audio")
-        if fullscreen:
+        if display_fullscreen:
             cmd.append("--fullscreen")
-        if max_fps:
-            cmd.extend(["--max-fps", str(max_fps)])
-        if bit_rate:
-            cmd.extend(["--bit-rate", str(bit_rate)])
-        if max_size:
-            cmd.extend(["--max-size", str(max_size)])
-        if video_codec:
-            cmd.extend(["--video-codec", str(video_codec)])
-        if wifi_target:
-            cmd.extend(["--wifi", str(wifi_target)])
-        if tuning and tuning != "auto":
-            cmd.extend(["--tuning", str(tuning)])
-        if serial:
-            cmd.extend(["--serial", str(serial)])
+        if display_max_fps is not None and int(display_max_fps) > 0:
+            cmd.extend(["--max-fps", str(int(display_max_fps))])
+        if display_bit_rate:
+            cmd.extend(["--bit-rate", str(display_bit_rate)])
+        if display_max_size is not None and int(display_max_size) > 0:
+            cmd.extend(["--max-size", str(int(display_max_size))])
+        if display_video_codec:
+            cmd.extend(["--video-codec", str(display_video_codec)])
+        if display_serial:
+            cmd.extend(["--serial", str(display_serial)])
     return cmd
 
 
-def _wrap_privileged(cmd):
-    if os.geteuid() == 0:
-        return cmd
-    pkexec_bin = shutil.which("pkexec")
-    if pkexec_bin:
-        return [pkexec_bin, *cmd]
-    return ["sudo", *cmd]
+def _ellipsize_combo(combo, max_chars=30):
+    combo.set_hexpand(True)
+    for cell in combo.get_cells():
+        if isinstance(cell, Gtk.CellRendererText):
+            cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+            cell.set_property("max-width-chars", max_chars)
+
+
+def _apply_css():
+    screen = Gdk.Screen.get_default()
+    if screen is None:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(APP_CSS.encode("utf-8"))
+    Gtk.StyleContext.add_provider_for_screen(
+        screen,
+        provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+
+
+def _set_style_classes(widget, active_class, all_classes):
+    ctx = widget.get_style_context()
+    for name in all_classes:
+        ctx.remove_class(name)
+    if active_class:
+        ctx.add_class(active_class)
 
 
 class BTPlayWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="BTPlay")
-        self.set_default_size(780, 740)
-        self.set_border_width(12)
-        self.set_icon_name("btplay")
-        local_icon = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "assets",
-            "btplay.svg",
-        )
-        if os.path.isfile(local_icon):
-            try:
-                self.set_icon_from_file(local_icon)
-            except GLib.Error:
-                pass
+        self.set_default_size(940, 680)
+        self.set_position(Gtk.WindowPosition.CENTER)
 
-        self._proc = None
-        self._proc_lock = threading.Lock()
-        self._suppress_save = False
-        self._preset_entries = []
-        self._kbd_entries = []
+        self._session_proc = None
+        self._busy_task = False
+        self._refresh_inflight = False
+        self._usb_check_inflight = False
+        self._updating_ui = False
+        self._config = load_config()
+        self._keyboard_entries = []
         self._mouse_entries = []
+        self._preset_entries = []
 
-        self._apply_css()
-        self._build_header()
-        self._build_body()
-        self._load_initial_state()
+        self._build_headerbar()
+        self._build_ui()
+        self._load_config_into_widgets()
         self.connect("delete-event", self._on_delete_event)
+        GLib.idle_add(self._initial_refresh)
+        GLib.timeout_add(4000, self._poll_usb_status)
 
-    def _apply_css(self):
-        provider = Gtk.CssProvider()
-        provider.load_from_data(CSS_BYTES)
-        screen = Gdk.Screen.get_default()
-        if screen is not None:
-            Gtk.StyleContext.add_provider_for_screen(
-                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
-
-    def _build_header(self):
+    def _build_headerbar(self):
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.set_title("BTPlay")
-        self._header = header
+        header.set_subtitle("Bluetooth HID Input · USB Screen & Audio")
 
-        self._status_label = Gtk.Label(label="Stopped")
-        self._status_label.get_style_context().add_class("btplay-status-pill")
-        header.pack_start(self._status_label)
+        self.status_pill = Gtk.Label(label="Checking...")
+        self.status_pill.get_style_context().add_class("pill")
+        self.status_pill.get_style_context().add_class("pill-muted")
+        header.pack_start(self.status_pill)
 
-        doctor_btn = Gtk.Button(label="Doctor")
-        doctor_btn.connect("clicked", self._on_doctor_clicked)
-        header.pack_end(doctor_btn)
+        self.doctor_btn = Gtk.Button(label="Doctor")
+        self.doctor_btn.set_tooltip_text("Run system diagnostics")
+        self.doctor_btn.connect("clicked", self._on_doctor_clicked)
+        header.pack_end(self.doctor_btn)
+
+        self.refresh_btn = Gtk.Button.new_from_icon_name(
+            "view-refresh-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.refresh_btn.set_tooltip_text("Refresh devices, Bluetooth, and USB")
+        self.refresh_btn.connect("clicked", self._on_refresh_clicked)
+        header.pack_end(self.refresh_btn)
 
         self.set_titlebar(header)
 
-    def _build_body(self):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    def _build_ui(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_border_width(16)
         self.add(root)
 
-        top_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        root.pack_start(top_box, False, False, 0)
+        root.pack_start(self._build_hero_card(), False, False, 0)
 
-        preset_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        top_box.pack_start(preset_col, True, True, 0)
-
-        preset_col.pack_start(Gtk.Label(label="Preset Profile", xalign=0), False, False, 0)
-
-        self._preset_combo = Gtk.ComboBoxText()
-        self._preset_combo.connect("changed", self._on_preset_changed)
-        preset_col.pack_start(self._preset_combo, False, False, 0)
-
-        self._preset_desc_label = Gtk.Label(xalign=0)
-        self._preset_desc_label.set_line_wrap(True)
-        preset_col.pack_start(self._preset_desc_label, False, False, 0)
-
-        self._start_btn = Gtk.Button(label="Start")
-        self._start_btn.set_size_request(130, 48)
-        self._start_btn.get_style_context().add_class("suggested-action")
-        self._start_btn.connect("clicked", self._on_start_stop_clicked)
-        top_box.pack_end(self._start_btn, False, False, 0)
-
-        self._settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        root.pack_start(self._settings_box, False, False, 0)
-
-        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         columns.set_homogeneous(True)
-        self._settings_box.pack_start(columns, False, False, 0)
+        columns.pack_start(self._build_input_card(), True, True, 0)
+        columns.pack_start(self._build_display_card(), True, True, 0)
+        root.pack_start(columns, False, False, 0)
 
-        input_frame = Gtk.Frame(label=" Input Devices ")
-        columns.pack_start(input_frame, True, True, 0)
-        input_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        input_box.set_border_width(10)
-        input_frame.add(input_box)
+        root.pack_start(self._build_log_section(), True, True, 0)
 
-        kbd_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        input_box.pack_start(kbd_row, False, False, 0)
-        kbd_row.pack_start(Gtk.Label(label="Keyboard:", xalign=0), False, False, 0)
-        self._kbd_combo = Gtk.ComboBoxText()
-        _ellipsize_combo(self._kbd_combo)
-        self._kbd_combo.connect("changed", self._on_setting_changed)
-        kbd_row.pack_start(self._kbd_combo, True, True, 0)
+    def _build_hero_card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        card.get_style_context().add_class("hero-card")
 
-        mouse_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        input_box.pack_start(mouse_row, False, False, 0)
-        self._mouse_title = Gtk.Label(label="Mouse:", xalign=0)
-        mouse_row.pack_start(self._mouse_title, False, False, 0)
-        self._mouse_combo = Gtk.ComboBoxText()
-        _ellipsize_combo(self._mouse_combo)
-        self._mouse_combo.connect("changed", self._on_setting_changed)
-        mouse_row.pack_start(self._mouse_combo, True, True, 0)
+        preset_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        preset_col.set_hexpand(True)
 
-        refresh_btn = Gtk.Button(label="Refresh Devices")
-        refresh_btn.connect("clicked", self._on_refresh_devices_clicked)
-        input_box.pack_start(refresh_btn, False, False, 0)
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = Gtk.Label(label="Game Profile")
+        title.get_style_context().add_class("hero-title")
+        title.set_xalign(0)
+        top_row.pack_start(title, False, False, 0)
 
-        self._grab_check = Gtk.CheckButton(label="Grab keyboard/mouse exclusively")
-        self._grab_check.connect("toggled", self._on_setting_changed)
-        input_box.pack_start(self._grab_check, False, False, 0)
+        self.profile_meta_label = Gtk.Label(label="KBM · BTPlay")
+        self.profile_meta_label.get_style_context().add_class("pill")
+        self.profile_meta_label.get_style_context().add_class("pill-muted")
+        top_row.pack_start(self.profile_meta_label, False, False, 0)
+        preset_col.pack_start(top_row, False, False, 0)
 
-        self._auto_bluez_check = Gtk.CheckButton(label="Auto-setup BlueZ (--noplugin=input)")
-        self._auto_bluez_check.connect("toggled", self._on_setting_changed)
-        input_box.pack_start(self._auto_bluez_check, False, False, 0)
+        self.preset_combo = Gtk.ComboBoxText()
+        _ellipsize_combo(self.preset_combo, max_chars=42)
+        self.preset_combo.connect("changed", self._on_preset_changed)
+        preset_col.pack_start(self.preset_combo, False, False, 0)
 
-        display_frame = Gtk.Frame(label=" Screen & Audio Mirror ")
-        columns.pack_start(display_frame, True, True, 0)
-        display_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        display_box.set_border_width(10)
-        display_frame.add(display_box)
+        self.profile_hint_label = Gtk.Label(label="")
+        self.profile_hint_label.get_style_context().add_class("dim-note")
+        self.profile_hint_label.set_xalign(0)
+        self.profile_hint_label.set_ellipsize(Pango.EllipsizeMode.END)
+        preset_col.pack_start(self.profile_hint_label, False, False, 0)
 
-        self._mode_combo = Gtk.ComboBoxText()
-        self._mode_combo.append("off", "Off (Bluetooth Input Only)")
-        self._mode_combo.append("companion", "BTPlay Companion App (6-Digit Code)")
-        self._mode_combo.append("scrcpy", "USB / Wireless ADB (scrcpy, Screen Off)")
-        self._mode_combo.connect("changed", self._on_display_toggled)
-        display_box.pack_start(self._mode_combo, False, False, 0)
+        card.pack_start(preset_col, True, True, 0)
 
-        self._display_opts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        display_box.pack_start(self._display_opts_box, False, False, 0)
+        action_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        action_col.set_valign(Gtk.Align.CENTER)
 
-        self._comp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._display_opts_box.pack_start(self._comp_box, False, False, 0)
+        self.start_btn = Gtk.Button(label="Start BTPlay")
+        self.start_btn.set_size_request(160, 44)
+        self.start_btn.get_style_context().add_class("suggested-action")
+        self.start_btn.get_style_context().add_class("start-btn")
+        self.start_btn.connect("clicked", self._on_start_stop_clicked)
+        action_col.pack_start(self.start_btn, False, False, 0)
 
-        comp_code_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._comp_box.pack_start(comp_code_row, False, False, 0)
-        comp_code_row.pack_start(Gtk.Label(label="6-Digit Code:", xalign=0), False, False, 0)
-        self._comp_code_entry = Gtk.Entry()
-        self._comp_code_entry.set_placeholder_text("Code from phone")
-        self._comp_code_entry.set_max_length(6)
-        comp_code_row.pack_start(self._comp_code_entry, True, True, 0)
+        self.session_hint_label = Gtk.Label(label="Press to pair & stream")
+        self.session_hint_label.get_style_context().add_class("dim-note")
+        action_col.pack_start(self.session_hint_label, False, False, 0)
 
-        comp_ip_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._comp_box.pack_start(comp_ip_row, False, False, 0)
-        comp_ip_row.pack_start(Gtk.Label(label="Phone IP:", xalign=0), False, False, 0)
-        self._comp_target_entry = Gtk.Entry()
-        self._comp_target_entry.set_placeholder_text("Auto mDNS or ip:port")
-        self._comp_target_entry.connect("changed", self._on_setting_changed)
-        comp_ip_row.pack_start(self._comp_target_entry, True, True, 0)
-        find_comp_btn = Gtk.Button(label="Find Phone")
-        find_comp_btn.connect("clicked", self._on_find_companion_clicked)
-        comp_ip_row.pack_end(find_comp_btn, False, False, 0)
+        card.pack_end(action_col, False, False, 0)
+        return card
 
-        self._scrcpy_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._display_opts_box.pack_start(self._scrcpy_box, False, False, 0)
+    def _build_input_card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.get_style_context().add_class("panel-card")
 
-        self._screen_off_check = Gtk.CheckButton(label="Keep phone screen off (--turn-screen-off)")
-        self._screen_off_check.connect("toggled", self._on_setting_changed)
-        self._scrcpy_box.pack_start(self._screen_off_check, False, False, 0)
+        title = Gtk.Label(label="Bluetooth Input")
+        title.get_style_context().add_class("card-title")
+        title.set_xalign(0)
+        card.pack_start(title, False, False, 0)
 
-        wifi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._scrcpy_box.pack_start(wifi_row, False, False, 0)
-        wifi_row.pack_start(Gtk.Label(label="ADB Wi-Fi:", xalign=0), False, False, 0)
-        self._wifi_entry = Gtk.Entry()
-        self._wifi_entry.set_placeholder_text("Auto USB / mDNS")
-        self._wifi_entry.connect("changed", self._on_setting_changed)
-        wifi_row.pack_start(self._wifi_entry, True, True, 0)
-        pair_wifi_btn = Gtk.Button(label="Pair ADB...")
-        pair_wifi_btn.connect("clicked", self._on_pair_wifi_clicked)
-        wifi_row.pack_end(pair_wifi_btn, False, False, 0)
+        grid = Gtk.Grid(row_spacing=10, column_spacing=10)
 
-        common_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._display_opts_box.pack_start(common_row, False, False, 0)
-        self._audio_check = Gtk.CheckButton(label="Audio")
-        self._audio_check.connect("toggled", self._on_setting_changed)
-        common_row.pack_start(self._audio_check, False, False, 0)
-        self._fullscreen_check = Gtk.CheckButton(label="Fullscreen")
-        self._fullscreen_check.connect("toggled", self._on_setting_changed)
-        common_row.pack_start(self._fullscreen_check, False, False, 0)
+        kb_lbl = Gtk.Label(label="Keyboard")
+        kb_lbl.set_xalign(0)
+        kb_lbl.set_width_chars(9)
+        self.keyboard_combo = Gtk.ComboBoxText()
+        _ellipsize_combo(self.keyboard_combo, max_chars=28)
+        self.keyboard_combo.connect("changed", self._on_setting_changed)
+        grid.attach(kb_lbl, 0, 0, 1, 1)
+        grid.attach(self.keyboard_combo, 1, 0, 1, 1)
 
-        profile_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._display_opts_box.pack_start(profile_row, False, False, 0)
-        profile_row.pack_start(Gtk.Label(label="Quality:", xalign=0), False, False, 0)
-        self._tuning_combo = Gtk.ComboBoxText()
-        self._tuning_combo.append("auto", "Auto (USB / Wi-Fi Band)")
-        self._tuning_combo.append("usb", "USB Ultra (Native, 16M)")
-        self._tuning_combo.append("wifi_5ghz", "Wi-Fi 5 GHz (1600p, 8M)")
-        self._tuning_combo.append("wifi_24ghz", "Wi-Fi 2.4 GHz (1024p, 3M)")
-        self._tuning_combo.connect("changed", self._on_setting_changed)
-        profile_row.pack_start(self._tuning_combo, True, True, 0)
+        self.mouse_lbl = Gtk.Label(label="Mouse")
+        self.mouse_lbl.set_xalign(0)
+        self.mouse_lbl.set_width_chars(9)
+        self.mouse_combo = Gtk.ComboBoxText()
+        _ellipsize_combo(self.mouse_combo, max_chars=28)
+        self.mouse_combo.connect("changed", self._on_setting_changed)
+        grid.attach(self.mouse_lbl, 0, 1, 1, 1)
+        grid.attach(self.mouse_combo, 1, 1, 1, 1)
 
-        adv_expander = Gtk.Expander(label="Advanced scrcpy options")
-        self._scrcpy_box.pack_start(adv_expander, False, False, 0)
-        adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        adv_box.set_border_width(6)
-        adv_expander.add(adv_box)
+        card.pack_start(grid, False, False, 0)
 
-        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        adv_box.pack_start(rate_row, False, False, 0)
-        rate_row.pack_start(Gtk.Label(label="FPS:", xalign=0), False, False, 0)
-        self._fps_combo = Gtk.ComboBoxText()
-        for val in ("Native", "60", "90", "120"):
-            self._fps_combo.append(val, val)
-        self._fps_combo.connect("changed", self._on_setting_changed)
-        rate_row.pack_start(self._fps_combo, True, True, 0)
-        rate_row.pack_start(Gtk.Label(label="Bit:", xalign=0), False, False, 0)
-        self._bitrate_combo = Gtk.ComboBoxText()
-        for val in ("Auto", "8M", "16M", "24M"):
-            self._bitrate_combo.append(val, val)
-        self._bitrate_combo.connect("changed", self._on_setting_changed)
-        rate_row.pack_start(self._bitrate_combo, True, True, 0)
+        self.grab_check = Gtk.CheckButton(label="Exclusive input capture (recommended)")
+        self.grab_check.set_active(True)
+        self.grab_check.connect("toggled", self._on_setting_changed)
+        card.pack_start(self.grab_check, False, False, 0)
 
-        tune_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        adv_box.pack_start(tune_row, False, False, 0)
-        tune_row.pack_start(Gtk.Label(label="Size:", xalign=0), False, False, 0)
-        self._maxsize_combo = Gtk.ComboBoxText()
-        for val in ("Native", "1920", "1280", "1024"):
-            self._maxsize_combo.append(val, val)
-        self._maxsize_combo.connect("changed", self._on_setting_changed)
-        tune_row.pack_start(self._maxsize_combo, True, True, 0)
-        tune_row.pack_start(Gtk.Label(label="Codec:", xalign=0), False, False, 0)
-        self._codec_combo = Gtk.ComboBoxText()
-        for val in ("Auto", "h264", "h265"):
-            self._codec_combo.append(val, val)
-        self._codec_combo.connect("changed", self._on_setting_changed)
-        tune_row.pack_start(self._codec_combo, True, True, 0)
+        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        card.pack_start(sep, False, False, 2)
 
-        serial_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        adv_box.pack_start(serial_row, False, False, 0)
-        serial_row.pack_start(Gtk.Label(label="Serial:", xalign=0), False, False, 0)
-        self._serial_entry = Gtk.Entry()
-        self._serial_entry.set_placeholder_text("Auto")
-        self._serial_entry.connect("changed", self._on_setting_changed)
-        serial_row.pack_start(self._serial_entry, True, True, 0)
+        bt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bt_lbl = Gtk.Label(label="BlueZ Input Plugin")
+        bt_lbl.set_xalign(0)
+        bt_row.pack_start(bt_lbl, False, False, 0)
+        self.bluez_status_label = Gtk.Label(label="Checking...")
+        self.bluez_status_label.set_xalign(0)
+        self.bluez_status_label.get_style_context().add_class("dim-note")
+        bt_row.pack_end(self.bluez_status_label, False, False, 0)
+        card.pack_start(bt_row, False, False, 0)
 
-        self._scrcpy_hint_label = Gtk.Label(xalign=0)
-        self._scrcpy_hint_label.set_line_wrap(True)
-        display_box.pack_start(self._scrcpy_hint_label, False, False, 0)
+        self.bonded_label = Gtk.Label(label="Bonded phones: checking...")
+        self.bonded_label.set_xalign(0)
+        self.bonded_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.bonded_label.get_style_context().add_class("dim-note")
+        card.pack_start(self.bonded_label, False, False, 0)
 
-        bluez_frame = Gtk.Frame(label=" BlueZ System Service ")
-        self._settings_box.pack_start(bluez_frame, False, False, 0)
-        bluez_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bluez_row.set_border_width(8)
-        bluez_frame.add(bluez_row)
+        bt_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.bluez_fix_btn = Gtk.Button(label="Enable Gaming Mode")
+        self.bluez_fix_btn.connect("clicked", self._on_bluez_setup_clicked)
+        self.bluez_restore_btn = Gtk.Button(label="Restore")
+        self.bluez_restore_btn.connect("clicked", self._on_bluez_restore_clicked)
+        self.bluez_forget_btn = Gtk.Button(label="Reset Pairings")
+        self.bluez_forget_btn.connect("clicked", self._on_bluez_forget_clicked)
+        bt_actions.pack_start(self.bluez_fix_btn, False, False, 0)
+        bt_actions.pack_start(self.bluez_restore_btn, False, False, 0)
+        bt_actions.pack_start(self.bluez_forget_btn, False, False, 0)
+        card.pack_end(bt_actions, False, False, 0)
 
-        self._bluez_label = Gtk.Label(xalign=0)
-        bluez_row.pack_start(self._bluez_label, True, True, 0)
+        return card
 
-        self._bluez_setup_btn = Gtk.Button(label="Enable HID Mode")
-        self._bluez_setup_btn.connect("clicked", lambda _w: self._run_bluez_action("setup"))
-        bluez_row.pack_end(self._bluez_setup_btn, False, False, 0)
+    def _build_display_card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.get_style_context().add_class("panel-card")
 
-        self._bluez_restore_btn = Gtk.Button(label="Restore Normal BT")
-        self._bluez_restore_btn.connect("clicked", lambda _w: self._run_bluez_action("restore"))
-        bluez_row.pack_end(self._bluez_restore_btn, False, False, 0)
+        header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label="USB Screen & Audio")
+        title.get_style_context().add_class("card-title")
+        title.set_xalign(0)
+        subtitle = Gtk.Label(label="Low-latency mirror via scrcpy over USB")
+        subtitle.get_style_context().add_class("dim-note")
+        subtitle.set_xalign(0)
+        title_col.pack_start(title, False, False, 0)
+        title_col.pack_start(subtitle, False, False, 0)
+        header_row.pack_start(title_col, True, True, 0)
 
-        self._bluez_forget_btn = Gtk.Button(label="Reset BT Pairings")
-        self._bluez_forget_btn.connect("clicked", lambda _w: self._run_bluez_action("forget"))
-        bluez_row.pack_end(self._bluez_forget_btn, False, False, 0)
+        self.display_switch = Gtk.Switch()
+        self.display_switch.set_valign(Gtk.Align.CENTER)
+        self.display_switch.connect("notify::active", self._on_display_toggled)
+        header_row.pack_end(self.display_switch, False, False, 0)
+        card.pack_start(header_row, False, False, 0)
 
-        log_frame = Gtk.Frame(label=" Terminal Logs ")
-        root.pack_start(log_frame, True, True, 0)
-        log_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        log_outer.set_border_width(8)
-        log_frame.add(log_outer)
+        self.usb_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.usb_banner.get_style_context().add_class("usb-banner-muted")
+        self.usb_status_label = Gtk.Label(label="USB check pending...")
+        self.usb_status_label.set_xalign(0)
+        self.usb_status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.usb_banner.pack_start(self.usb_status_label, True, True, 0)
+        card.pack_start(self.usb_banner, False, False, 0)
 
-        log_toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        log_outer.pack_start(log_toolbar, False, False, 0)
-        self._log_info_label = Gtk.Label(label="Ready. Pick a preset and click Start.", xalign=0)
-        log_toolbar.pack_start(self._log_info_label, True, True, 0)
-        clear_btn = Gtk.Button(label="Clear Logs")
-        clear_btn.connect("clicked", lambda _w: self._log_buffer.set_text(""))
-        log_toolbar.pack_end(clear_btn, False, False, 0)
+        self.display_options_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_min_content_height(200)
-        log_outer.pack_start(scrolled, True, True, 0)
+        toggles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.screen_off_check = Gtk.CheckButton(label="Phone screen off")
+        self.screen_off_check.set_active(True)
+        self.screen_off_check.connect("toggled", self._on_setting_changed)
 
-        self._log_view = Gtk.TextView()
-        self._log_view.set_editable(False)
-        self._log_view.set_cursor_visible(False)
-        self._log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self._log_view.get_style_context().add_class("btplay-log")
-        self._log_buffer = self._log_view.get_buffer()
-        scrolled.add(self._log_view)
+        self.audio_check = Gtk.CheckButton(label="USB audio")
+        self.audio_check.set_active(True)
+        self.audio_check.connect("toggled", self._on_setting_changed)
 
-    def _load_initial_state(self):
-        self._suppress_save = True
-        try:
-            cfg = load_config()
-            self._populate_presets(cfg.get("preset", "default"))
-            self._populate_devices(cfg)
-            self._grab_check.set_active(cfg.get("grab", True))
-            self._auto_bluez_check.set_active(cfg.get("auto_setup", True))
-            if not cfg.get("display_enabled", False):
-                self._mode_combo.set_active_id("off")
-            else:
-                src = cfg.get("display_source") or "scrcpy"
-                self._mode_combo.set_active_id(src if src in ("companion", "scrcpy") else "scrcpy")
-            self._screen_off_check.set_active(cfg.get("display_screen_off", True))
-            self._audio_check.set_active(cfg.get("display_audio", True))
-            self._fullscreen_check.set_active(cfg.get("display_fullscreen", False))
-            self._fps_combo.set_active_id(cfg.get("display_max_fps") or "Native")
-            if self._fps_combo.get_active_id() is None:
-                self._fps_combo.set_active_id("Native")
-            self._bitrate_combo.set_active_id(cfg.get("display_bit_rate") or "Auto")
-            if self._bitrate_combo.get_active_id() is None:
-                self._bitrate_combo.set_active_id("Auto")
-            self._maxsize_combo.set_active_id(cfg.get("display_max_size") or "Native")
-            if self._maxsize_combo.get_active_id() is None:
-                self._maxsize_combo.set_active_id("Native")
-            self._codec_combo.set_active_id(cfg.get("display_video_codec") or "Auto")
-            if self._codec_combo.get_active_id() is None:
-                self._codec_combo.set_active_id("Auto")
-            self._tuning_combo.set_active_id(cfg.get("display_tuning") or "auto")
-            if self._tuning_combo.get_active_id() is None:
-                self._tuning_combo.set_active_id("auto")
-            self._comp_target_entry.set_text(cfg.get("companion_target", ""))
-            self._wifi_entry.set_text(cfg.get("display_wifi_target", ""))
-            self._serial_entry.set_text(cfg.get("display_serial", ""))
-            self._sync_mode_sensitivity()
-            self._refresh_bluez_status()
-            self._refresh_scrcpy_status()
-        finally:
-            self._suppress_save = False
+        self.fullscreen_check = Gtk.CheckButton(label="Fullscreen")
+        self.fullscreen_check.set_active(False)
+        self.fullscreen_check.connect("toggled", self._on_setting_changed)
 
-    def _populate_presets(self, active_preset):
-        self._preset_combo.remove_all()
-        self._preset_entries = []
-        for spec in list_presets():
-            self._preset_entries.append(spec["name"])
-            self._preset_combo.append(
-                spec["name"],
-                f"{spec['label']} — {spec['default_name']}",
-            )
-        for name in list_custom_profiles():
-            if name not in PRESETS:
-                bt_name = default_bt_name(name)
-                self._preset_entries.append(name)
-                self._preset_combo.append(name, f"{name} (Custom) — {bt_name}")
-        if active_preset in self._preset_entries:
-            self._preset_combo.set_active_id(active_preset)
-        elif self._preset_entries:
-            self._preset_combo.set_active(0)
+        toggles.pack_start(self.screen_off_check, False, False, 0)
+        toggles.pack_start(self.audio_check, False, False, 0)
+        toggles.pack_start(self.fullscreen_check, False, False, 0)
+        self.display_options_box.pack_start(toggles, False, False, 0)
 
-    def _populate_devices(self, cfg=None):
-        active_cfg = cfg if cfg is not None else load_config()
-        self._kbd_combo.remove_all()
-        self._mouse_combo.remove_all()
-        self._kbd_entries = []
-        self._mouse_entries = []
+        expander = Gtk.Expander(label="Video Quality")
+        adv_grid = Gtk.Grid(row_spacing=8, column_spacing=10)
+        adv_grid.set_margin_top(8)
 
-        self._kbd_combo.append("", "Auto-detect external keyboard")
-        keyboards, perm_kbd = discover_keyboards(include_all=False)
-        selected_kbd = ""
-        for kb in keyboards:
-            label = f"[{kb.bus_type}] {kb.name} ({kb.path})"
-            self._kbd_combo.append(kb.path, label)
-            self._kbd_entries.append(kb)
-            if (active_cfg.get("device_by_id") and kb.by_id == active_cfg["device_by_id"]) or (
-                active_cfg.get("device_path") and kb.path == active_cfg["device_path"]
-            ):
-                selected_kbd = kb.path
-        if not selected_kbd:
-            for kb in keyboards:
-                if kb.is_external:
-                    selected_kbd = kb.path
-                    break
-        self._kbd_combo.set_active_id(selected_kbd)
+        fps_lbl = Gtk.Label(label="Max FPS")
+        fps_lbl.set_xalign(0)
+        self.fps_combo = Gtk.ComboBoxText()
+        for val, label in [("0", "Uncapped"), ("60", "60 fps"), ("90", "90 fps"), ("120", "120 fps")]:
+            self.fps_combo.append(val, label)
+        self.fps_combo.set_active_id("60")
+        self.fps_combo.connect("changed", self._on_setting_changed)
 
-        self._mouse_combo.append("", "Auto-detect external USB mouse")
-        mice, perm_mouse = discover_mice(include_all=False)
-        selected_mouse = ""
-        for mouse in mice:
-            label = f"[{mouse.bus_type}] {mouse.name} ({mouse.path})"
-            self._mouse_combo.append(mouse.path, label)
-            self._mouse_entries.append(mouse)
-            if (active_cfg.get("mouse_by_id") and mouse.by_id == active_cfg["mouse_by_id"]) or (
-                active_cfg.get("mouse_path") and mouse.path == active_cfg["mouse_path"]
-            ):
-                selected_mouse = mouse.path
-        if not selected_mouse:
-            for mouse in mice:
-                if mouse.is_external:
-                    selected_mouse = mouse.path
-                    break
-        self._mouse_combo.set_active_id(selected_mouse)
+        br_lbl = Gtk.Label(label="Bitrate")
+        br_lbl.set_xalign(0)
+        self.bitrate_combo = Gtk.ComboBoxText()
+        for val, label in [("4M", "4 Mbps"), ("8M", "8 Mbps"), ("12M", "12 Mbps"), ("16M", "16 Mbps"), ("20M", "20 Mbps")]:
+            self.bitrate_combo.append(val, label)
+        self.bitrate_combo.set_active_id("8M")
+        self.bitrate_combo.connect("changed", self._on_setting_changed)
 
-        if perm_kbd or perm_mouse:
-            self._append_log("Note: Run 'btplay doctor' or click Start if device details need root access.")
+        size_lbl = Gtk.Label(label="Resolution")
+        size_lbl.set_xalign(0)
+        self.size_combo = Gtk.ComboBoxText()
+        for val, label in [("0", "Native"), ("1600", "1600px"), ("1280", "1280px"), ("1024", "1024px")]:
+            self.size_combo.append(val, label)
+        self.size_combo.set_active_id("0")
+        self.size_combo.connect("changed", self._on_setting_changed)
 
-    def _active_preset_info(self):
-        preset_id = self._preset_combo.get_active_id() or "default"
-        try:
-            data = resolve_keymap(preset_or_profile=preset_id)
-            mode = data.get("mode", "gamepad")
-            bt_name = data.get("default_device_name") or default_bt_name(preset_id)
-            desc = (
-                PRESETS[preset_id]["description"]
-                if preset_id in PRESETS
-                else f"Custom profile ({len(data['bindings'])} bindings)"
-            )
-            return preset_id, mode, bt_name, desc
-        except Exception as exc:
-            return preset_id, "gamepad", default_bt_name(preset_id), str(exc)
+        codec_lbl = Gtk.Label(label="Codec")
+        codec_lbl.set_xalign(0)
+        self.codec_combo = Gtk.ComboBoxText()
+        for val, label in [("h264", "H.264 (Lowest latency)"), ("h265", "H.265 / HEVC")]:
+            self.codec_combo.append(val, label)
+        self.codec_combo.set_active_id("h264")
+        self.codec_combo.connect("changed", self._on_setting_changed)
 
-    def _sync_mode_sensitivity(self):
-        preset_id, mode, bt_name, desc = self._active_preset_info()
-        mode_text = "Keyboard + Mouse" if mode == "kbm" else "Gamepad"
-        self._header.set_subtitle(f"{bt_name} · {mode_text}")
-        self._preset_desc_label.set_text(f"Bluetooth Name: {bt_name}  |  {desc}")
+        adv_grid.attach(fps_lbl, 0, 0, 1, 1)
+        adv_grid.attach(self.fps_combo, 1, 0, 1, 1)
+        adv_grid.attach(br_lbl, 2, 0, 1, 1)
+        adv_grid.attach(self.bitrate_combo, 3, 0, 1, 1)
+        adv_grid.attach(size_lbl, 0, 1, 1, 1)
+        adv_grid.attach(self.size_combo, 1, 1, 1, 1)
+        adv_grid.attach(codec_lbl, 2, 1, 1, 1)
+        adv_grid.attach(self.codec_combo, 3, 1, 1, 1)
 
-        is_kbm = mode == "kbm"
-        self._mouse_combo.set_sensitive(is_kbm)
-        self._mouse_title.set_sensitive(is_kbm)
+        expander.add(adv_grid)
+        self.display_options_box.pack_start(expander, False, False, 0)
+        card.pack_start(self.display_options_box, False, False, 0)
 
-        mirror_mode = self._mode_combo.get_active_id() or "off"
-        self._display_opts_box.set_visible(mirror_mode != "off")
-        self._comp_box.set_visible(mirror_mode == "companion")
-        self._scrcpy_box.set_visible(mirror_mode == "scrcpy")
+        return card
 
-    def _refresh_bluez_status(self):
-        status = get_bluez_status()
-        svc = "active" if status["service_active"] else "inactive"
-        if status["configured"]:
-            self._bluez_label.set_text(f"BlueZ service: {svc} | HID mode: Enabled (--noplugin=input)")
-        else:
-            self._bluez_label.set_text(f"BlueZ service: {svc} | HID mode: Disabled (default laptop mode)")
+    def _build_log_section(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
-    def _refresh_scrcpy_status(self):
-        band = detect_wifi_band()
-        scrcpy_bin = find_scrcpy_binary()
-        if not scrcpy_bin:
-            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} (Companion ready)")
-            return
-        ver = get_scrcpy_version(scrcpy_bin)
-        if ver:
-            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} | scrcpy {ver[0]}.{ver[1]} ready")
-        else:
-            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} | scrcpy ready")
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl = Gtk.Label(label="Session Console")
+        lbl.get_style_context().add_class("card-title")
+        lbl.set_xalign(0)
+        bar.pack_start(lbl, False, False, 0)
 
-    def _save_current_settings(self):
-        if self._suppress_save:
-            return
-        preset_id, _, bt_name, _ = self._active_preset_info()
-        kbd_path = self._kbd_combo.get_active_id() or ""
-        mouse_path = self._mouse_combo.get_active_id() or ""
+        clear_btn = Gtk.Button(label="Clear")
+        clear_btn.set_relief(Gtk.ReliefStyle.NONE)
+        clear_btn.connect("clicked", self._on_clear_logs_clicked)
+        bar.pack_end(clear_btn, False, False, 0)
+        box.pack_start(bar, False, False, 0)
 
-        kbd_match = next((k for k in self._kbd_entries if k.path == kbd_path), None)
-        mouse_match = next((m for m in self._mouse_entries if m.path == mouse_path), None)
+        frame = Gtk.Frame()
+        frame.get_style_context().add_class("log-frame")
+        frame.set_shadow_type(Gtk.ShadowType.NONE)
 
-        fps_val = self._fps_combo.get_active_id() or "Native"
-        bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
-        maxsize_val = self._maxsize_combo.get_active_id() or "Native"
-        codec_val = self._codec_combo.get_active_id() or "Auto"
-        mirror_mode = self._mode_combo.get_active_id() or "off"
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_min_content_height(190)
+        scroller.set_vexpand(True)
 
-        cfg = load_config()
-        cfg.update(
-            {
-                "preset": preset_id,
-                "device_name": bt_name,
-                "device_path": kbd_path,
-                "device_by_id": kbd_match.by_id if kbd_match else "",
-                "device_name_match": kbd_match.name if kbd_match else "",
-                "mouse_path": mouse_path,
-                "mouse_by_id": mouse_match.by_id if mouse_match else "",
-                "mouse_name_match": mouse_match.name if mouse_match else "",
-                "grab": self._grab_check.get_active(),
-                "auto_setup": self._auto_bluez_check.get_active(),
-                "display_enabled": mirror_mode != "off",
-                "display_source": "companion" if mirror_mode == "companion" else "scrcpy",
-                "display_screen_off": self._screen_off_check.get_active(),
-                "display_audio": self._audio_check.get_active(),
-                "display_fullscreen": self._fullscreen_check.get_active(),
-                "display_max_fps": "" if fps_val == "Native" else fps_val,
-                "display_bit_rate": "" if bitrate_val == "Auto" else bitrate_val,
-                "display_max_size": "" if maxsize_val == "Native" else maxsize_val,
-                "display_video_codec": "" if codec_val == "Auto" else codec_val,
-                "display_tuning": self._tuning_combo.get_active_id() or "auto",
-                "companion_target": self._comp_target_entry.get_text().strip(),
-                "display_wifi_target": self._wifi_entry.get_text().strip(),
-                "display_serial": self._serial_entry.get_text().strip(),
-            }
-        )
-        save_config(cfg)
-
-    def _on_preset_changed(self, _widget):
-        self._sync_mode_sensitivity()
-        self._save_current_settings()
-
-    def _on_display_toggled(self, _widget):
-        self._sync_mode_sensitivity()
-        self._save_current_settings()
-
-    def _on_setting_changed(self, _widget):
-        self._save_current_settings()
-
-    def _on_refresh_devices_clicked(self, _widget):
-        self._suppress_save = True
-        try:
-            self._populate_devices()
-            self._refresh_bluez_status()
-            self._refresh_scrcpy_status()
-        finally:
-            self._suppress_save = False
-        self._append_log("Refreshed input devices and system status.")
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_cursor_visible(False)
+        self.log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log_view.set_left_margin(10)
+        self.log_view.set_right_margin(10)
+        self.log_view.set_top_margin(8)
+        self.log_view.set_bottom_margin(8)
+        self.log_view.get_style_context().add_class("log-view")
+        self.log_buffer = self.log_view.get_buffer()
+        scroller.add(self.log_view)
+        frame.add(scroller)
+        box.pack_start(frame, True, True, 0)
+        return box
 
     def _append_log(self, text):
-        end_iter = self._log_buffer.get_end_iter()
-        self._log_buffer.insert(end_iter, text.rstrip("\n") + "\n")
-        mark = self._log_buffer.create_mark(None, self._log_buffer.get_end_iter(), False)
-        self._log_view.scroll_to_mark(mark, 0.0, False, 0.0, 0.0)
-        self._log_buffer.delete_mark(mark)
+        end_iter = self.log_buffer.get_end_iter()
+        self.log_buffer.insert(end_iter, text)
+        mark = self.log_buffer.create_mark(None, self.log_buffer.get_end_iter(), False)
+        self.log_view.scroll_to_mark(mark, 0.0, True, 0.0, 1.0)
+        self.log_buffer.delete_mark(mark)
+        return False
 
-        lower = text.lower()
-        if "advertising '" in lower:
-            self._status_label.set_text("Advertising")
-            self._log_info_label.set_text("Waiting for Bluetooth device to pair or connect...")
-        elif "device connected (" in lower:
-            self._status_label.set_text("Connected")
-            self._log_info_label.set_text(text.strip())
-        elif "device disconnected" in lower or "released." in lower:
-            if self._proc is not None:
-                self._status_label.set_text("Advertising")
-                self._log_info_label.set_text("Disconnected. Waiting for reconnection...")
+    def _set_header_pill(self, text, style_class):
+        self.status_pill.set_text(text)
+        _set_style_classes(
+            self.status_pill,
+            style_class,
+            ("pill-ready", "pill-active", "pill-warn", "pill-error", "pill-muted"),
+        )
 
-    def _set_running_ui(self, running):
-        self._settings_box.set_sensitive(not running)
-        self._preset_combo.set_sensitive(not running)
-        ctx = self._start_btn.get_style_context()
+    def _load_config_into_widgets(self):
+        self._updating_ui = True
+        try:
+            self._populate_presets()
+            preset = self._config.get("preset", "default")
+            if preset not in [pid for pid, _ in self._preset_entries]:
+                preset = "default"
+            self.preset_combo.set_active_id(preset)
+
+            self.grab_check.set_active(bool(self._config.get("grab", True)))
+            display_on = bool(self._config.get("display_enabled", False))
+            self.display_switch.set_active(display_on)
+            self.screen_off_check.set_active(bool(self._config.get("display_screen_off", True)))
+            self.audio_check.set_active(bool(self._config.get("display_audio", True)))
+            self.fullscreen_check.set_active(bool(self._config.get("display_fullscreen", False)))
+
+            raw_fps = self._config.get("display_max_fps")
+            fps = "60" if raw_fps in (None, "") else str(raw_fps)
+            if not self.fps_combo.set_active_id(fps):
+                self.fps_combo.set_active_id("60")
+            br = str(self._config.get("display_bit_rate") or "8M")
+            if not self.bitrate_combo.set_active_id(br):
+                self.bitrate_combo.set_active_id("8M")
+            raw_size = self._config.get("display_max_size")
+            msize = "0" if raw_size in (None, "") else str(raw_size)
+            if not self.size_combo.set_active_id(msize):
+                self.size_combo.set_active_id("0")
+            codec = str(self._config.get("display_video_codec") or "h264")
+            if not self.codec_combo.set_active_id(codec):
+                self.codec_combo.set_active_id("h264")
+        finally:
+            self._updating_ui = False
+
+        self._update_preset_details()
+        self._sync_display_sensitivity()
+
+    def _populate_presets(self):
+        current = self.preset_combo.get_active_id()
+        self.preset_combo.remove_all()
+        self._preset_entries = []
+        for name, preset in PRESETS.items():
+            label = f"{preset['label']} ({name})"
+            self.preset_combo.append(name, label)
+            self._preset_entries.append((name, preset))
+        for profile in list_custom_profiles():
+            label = f"Custom: {profile}"
+            self.preset_combo.append(profile, label)
+            self._preset_entries.append((profile, None))
+        if current and any(pid == current for pid, _ in self._preset_entries):
+            self.preset_combo.set_active_id(current)
+
+    def _selected_preset(self):
+        return self.preset_combo.get_active_id() or "default"
+
+    def _update_preset_details(self):
+        preset_name = self._selected_preset()
+        mode = "gamepad"
+        bt_name = default_bt_name(preset_name)
+        desc = PRESETS[preset_name]["description"] if preset_name in PRESETS else ""
+        try:
+            keymap = resolve_keymap(preset_or_profile=preset_name, cfg=self._config)
+            mode = keymap.get("mode", "gamepad")
+            bt_name = keymap.get("default_device_name") or bt_name
+            if not desc:
+                desc = keymap.get("source", "")
+        except Exception:
+            pass
+        mode_tag = "Keyboard + Mouse" if mode == "kbm" else "Gamepad"
+        self.profile_meta_label.set_text(f"{mode_tag} · {bt_name}")
+        self.profile_hint_label.set_text(desc)
+        self.mouse_combo.set_sensitive(mode == "kbm" and self._session_proc is None)
+        self.mouse_lbl.set_opacity(1.0 if mode == "kbm" else 0.45)
+
+    def _sync_display_sensitivity(self):
+        running = self._session_proc is not None
+        display_on = self.display_switch.get_active()
+        self.display_switch.set_sensitive(not running)
+        self.display_options_box.set_sensitive(display_on and not running)
+
+    def _sync_action_sensitivity(self):
+        running = self._session_proc is not None
+        busy = self._busy_task
+        self.preset_combo.set_sensitive(not running)
+        self.keyboard_combo.set_sensitive(not running)
+        self.grab_check.set_sensitive(not running)
+        self.doctor_btn.set_sensitive(not running and not busy)
+        self.refresh_btn.set_sensitive(not busy)
+        self.bluez_fix_btn.set_sensitive(not running and not busy)
+        self.bluez_restore_btn.set_sensitive(not running and not busy)
+        self.bluez_forget_btn.set_sensitive(not running and not busy)
+        self.start_btn.set_sensitive(not busy or running)
+
         if running:
-            self._start_btn.set_label("Stop")
-            ctx.remove_class("suggested-action")
-            ctx.add_class("destructive-action")
-            self._status_label.set_text("Starting...")
+            self.start_btn.set_label("Stop Session")
+            self.start_btn.get_style_context().remove_class("suggested-action")
+            self.start_btn.get_style_context().add_class("destructive-action")
+            self.session_hint_label.set_text("Session active")
         else:
-            self._start_btn.set_label("Start")
-            ctx.remove_class("destructive-action")
-            ctx.add_class("suggested-action")
-            self._status_label.set_text("Stopped")
-            self._log_info_label.set_text("Stopped.")
+            self.start_btn.set_label("Start BTPlay")
+            self.start_btn.get_style_context().remove_class("destructive-action")
+            self.start_btn.get_style_context().add_class("suggested-action")
+            self.session_hint_label.set_text("Press to pair & stream")
 
-    def _on_start_stop_clicked(self, _widget):
-        with self._proc_lock:
-            is_running = self._proc is not None and self._proc.poll() is None
-        if is_running:
-            self._stop_session()
+        self._update_preset_details()
+        self._sync_display_sensitivity()
+
+    def _save_widget_config(self):
+        if self._updating_ui:
+            return
+        preset = self._selected_preset()
+        self._config["preset"] = preset
+        self._config["device_name"] = default_bt_name(preset)
+        kb_id = self.keyboard_combo.get_active_id()
+        if kb_id == "__auto__":
+            self._config["device_path"] = None
+            self._config["device_by_id"] = None
+            self._config["device_name_match"] = None
+        elif kb_id:
+            self._config["device_path"] = kb_id
+            for dev in self._keyboard_entries:
+                if dev.path == kb_id:
+                    self._config["device_by_id"] = dev.by_id
+                    self._config["device_name_match"] = dev.name
+                    break
+
+        mouse_id = self.mouse_combo.get_active_id()
+        if mouse_id == "__auto__":
+            self._config["mouse_path"] = None
+            self._config["mouse_by_id"] = None
+            self._config["mouse_name_match"] = None
+        elif mouse_id:
+            self._config["mouse_path"] = mouse_id
+            for dev in self._mouse_entries:
+                if dev.path == mouse_id:
+                    self._config["mouse_by_id"] = dev.by_id
+                    self._config["mouse_name_match"] = dev.name
+                    break
+
+        self._config["grab"] = self.grab_check.get_active()
+        self._config["display_enabled"] = self.display_switch.get_active()
+        self._config["display_screen_off"] = self.screen_off_check.get_active()
+        self._config["display_audio"] = self.audio_check.get_active()
+        self._config["display_fullscreen"] = self.fullscreen_check.get_active()
+        self._config["display_max_fps"] = int(self.fps_combo.get_active_id() or 60)
+        self._config["display_bit_rate"] = self.bitrate_combo.get_active_id() or "8M"
+        self._config["display_max_size"] = int(self.size_combo.get_active_id() or 0)
+        self._config["display_video_codec"] = self.codec_combo.get_active_id() or "h264"
+        save_config(self._config)
+
+    def _initial_refresh(self):
+        self._refresh_all_async()
+        return False
+
+    def _refresh_all_async(self):
+        if self._refresh_inflight:
+            return
+        self._refresh_inflight = True
+
+        def worker():
+            kbs, _ = discover_keyboards()
+            mice, _ = discover_mice()
+            bluez = get_bluez_status()
+            try:
+                bonded = list_bonded_phones()
+            except Exception:
+                bonded = []
+            usb_info = self._probe_usb_state()
+            GLib.idle_add(self._apply_refresh, kbs, mice, bluez, bonded, usb_info)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _probe_usb_state(self):
+        scrcpy_bin = find_scrcpy_binary()
+        if not scrcpy_bin:
+            return ("missing_scrcpy", "scrcpy not installed (USB mirroring unavailable)")
+        ready, detail = check_adb_usb_device(self._config.get("display_serial"))
+        ver = get_scrcpy_version(scrcpy_bin)
+        ver_str = f"scrcpy {ver[0]}.{ver[1]}" if ver else "scrcpy"
+        if ready:
+            return ("ok", f"USB phone ready: {detail} ({ver_str})")
+        return ("warn", f"USB: {detail}")
+
+    def _apply_usb_info(self, usb_info):
+        state, text = usb_info
+        self.usb_status_label.set_text(text)
+        banner_class = {
+            "ok": "usb-banner-ok",
+            "warn": "usb-banner-warn",
+            "missing_scrcpy": "usb-banner-muted",
+        }.get(state, "usb-banner-muted")
+        _set_style_classes(
+            self.usb_banner,
+            banner_class,
+            ("usb-banner-ok", "usb-banner-warn", "usb-banner-muted"),
+        )
+
+    def _poll_usb_status(self):
+        if self._usb_check_inflight or self._session_proc is not None:
+            return True
+        self._usb_check_inflight = True
+
+        def worker():
+            usb_info = self._probe_usb_state()
+            GLib.idle_add(self._finish_usb_poll, usb_info)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _finish_usb_poll(self, usb_info):
+        self._usb_check_inflight = False
+        self._apply_usb_info(usb_info)
+        return False
+
+    def _apply_refresh(self, keyboards, mice, bluez, bonded, usb_info):
+        self._refresh_inflight = False
+        self._updating_ui = True
+        try:
+            self._keyboard_entries = keyboards
+            prev_kb = self.keyboard_combo.get_active_id() or self._config.get("device_path")
+            self.keyboard_combo.remove_all()
+            self.keyboard_combo.append("__auto__", "Auto-detect USB Keyboard")
+            for dev in keyboards:
+                self.keyboard_combo.append(dev.path, f"{dev.name} ({dev.path})")
+            if prev_kb and any(d.path == prev_kb for d in keyboards):
+                self.keyboard_combo.set_active_id(prev_kb)
+            else:
+                self.keyboard_combo.set_active_id("__auto__")
+
+            self._mouse_entries = mice
+            prev_mouse = self.mouse_combo.get_active_id() or self._config.get("mouse_path")
+            self.mouse_combo.remove_all()
+            self.mouse_combo.append("__auto__", "Auto-detect USB Mouse")
+            for dev in mice:
+                self.mouse_combo.append(dev.path, f"{dev.name} ({dev.path})")
+            if prev_mouse and any(d.path == prev_mouse for d in mice):
+                self.mouse_combo.set_active_id(prev_mouse)
+            else:
+                self.mouse_combo.set_active_id("__auto__")
+        finally:
+            self._updating_ui = False
+
+        if bluez["configured"] and bluez["service_active"]:
+            self.bluez_status_label.set_text("Gaming HID Ready")
+            if self._session_proc is None:
+                self._set_header_pill("Bluetooth Ready", "pill-ready")
+        elif bluez["configured"]:
+            self.bluez_status_label.set_text("Configured (service inactive)")
+            if self._session_proc is None:
+                self._set_header_pill("BlueZ Inactive", "pill-warn")
         else:
-            self._start_session()
+            self.bluez_status_label.set_text("Stock BlueZ (needs Gaming Mode)")
+            if self._session_proc is None:
+                self._set_header_pill("Needs BlueZ Setup", "pill-warn")
+
+        if bonded:
+            names = ", ".join(p.get("name") or p.get("address") or "Unknown" for p in bonded)
+            self.bonded_label.set_text(f"Bonded phones: {names}")
+        else:
+            self.bonded_label.set_text("Bonded phones: none yet (pairs on Start)")
+
+        self._apply_usb_info(usb_info)
+        self._sync_action_sensitivity()
+        return False
+
+    def _on_preset_changed(self, _widget):
+        if self._updating_ui:
+            return
+        self._save_widget_config()
+        self._update_preset_details()
+
+    def _on_setting_changed(self, _widget):
+        self._save_widget_config()
+
+    def _on_display_toggled(self, _switch, _pspec):
+        self._sync_display_sensitivity()
+        self._save_widget_config()
+        if self.display_switch.get_active():
+            self._poll_usb_status()
+
+    def _on_refresh_clicked(self, _btn):
+        self._refresh_all_async()
+
+    def _on_clear_logs_clicked(self, _btn):
+        self.log_buffer.set_text("")
+
+    def _run_one_shot(self, command, title, after=None):
+        if self._busy_task or self._session_proc is not None:
+            return
+        self._busy_task = True
+        self._sync_action_sensitivity()
+        self._append_log(f"\n=== {title} ===\n")
+
+        def worker():
+            try:
+                proc = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                for line in proc.stdout:
+                    GLib.idle_add(self._append_log, line)
+                rc = proc.wait()
+                GLib.idle_add(self._append_log, f"[Done: exit code {rc}]\n")
+            except Exception as exc:
+                GLib.idle_add(self._append_log, f"[Error: {exc}]\n")
+            finally:
+                GLib.idle_add(self._finish_one_shot, after)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_one_shot(self, after):
+        self._busy_task = False
+        self._sync_action_sensitivity()
+        self._refresh_all_async()
+        if after:
+            after()
+        return False
+
+    def _on_doctor_clicked(self, _btn):
+        self._run_one_shot(_cli_executable() + ["doctor"], "System Doctor")
+
+    def _on_bluez_setup_clicked(self, _btn):
+        self._run_one_shot(
+            _wrap_privileged(_cli_executable() + ["bluez", "setup"]),
+            "Enable BlueZ Gaming HID Mode",
+        )
+
+    def _on_bluez_restore_clicked(self, _btn):
+        self._run_one_shot(
+            _wrap_privileged(_cli_executable() + ["bluez", "restore"]),
+            "Restore Stock BlueZ",
+        )
+
+    def _on_bluez_forget_clicked(self, _btn):
+        self._run_one_shot(
+            _wrap_privileged(_cli_executable() + ["bluez", "forget"]),
+            "Reset Bonded Phone Pairings",
+        )
+
+    def _on_start_stop_clicked(self, _btn):
+        if self._session_proc is not None:
+            self._stop_session()
+            return
+        self._start_session()
 
     def _start_session(self):
-        self._save_current_settings()
-        preset_id, mode, bt_name, _ = self._active_preset_info()
-        kbd_path = self._kbd_combo.get_active_id() or ""
-        mouse_path = (self._mouse_combo.get_active_id() or "") if mode == "kbm" else ""
-        fps_val = self._fps_combo.get_active_id() or "Native"
-        bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
-        maxsize_val = self._maxsize_combo.get_active_id() or "Native"
-        codec_val = self._codec_combo.get_active_id() or "Auto"
-        mirror_mode = self._mode_combo.get_active_id() or "off"
-        comp_code = self._comp_code_entry.get_text().strip()
+        self._save_widget_config()
+        kb_id = self.keyboard_combo.get_active_id()
+        kb_arg = None if not kb_id or kb_id == "__auto__" else kb_id
+        mouse_id = self.mouse_combo.get_active_id()
+        mouse_arg = None if not mouse_id or mouse_id == "__auto__" else mouse_id
 
-        if mirror_mode == "companion":
-            try:
-                comp_code = validate_pairing_code(comp_code)
-            except ValueError as exc:
-                self._append_log(f"Error: {exc}")
-                return
-
-        inner_cmd = _build_start_command(
-            preset=preset_id,
-            kbd_path=kbd_path,
-            mouse_path=mouse_path,
-            grab=self._grab_check.get_active(),
-            auto_setup=self._auto_bluez_check.get_active(),
-            display_enabled=mirror_mode != "off",
-            screen_off=self._screen_off_check.get_active(),
-            audio=self._audio_check.get_active(),
-            fullscreen=self._fullscreen_check.get_active(),
-            max_fps="" if fps_val == "Native" else fps_val,
-            bit_rate="" if bitrate_val == "Auto" else bitrate_val,
-            serial=self._serial_entry.get_text().strip(),
-            max_size="" if maxsize_val == "Native" else maxsize_val,
-            video_codec="" if codec_val == "Auto" else codec_val,
-            wifi_target=self._wifi_entry.get_text().strip(),
-            tuning=self._tuning_combo.get_active_id() or "auto",
-            display_source="companion" if mirror_mode == "companion" else "scrcpy",
-            companion_code=comp_code,
-            companion_target=self._comp_target_entry.get_text().strip(),
+        cmd = _build_start_command(
+            preset=self._selected_preset(),
+            keyboard=kb_arg,
+            mouse=mouse_arg,
+            grab=self.grab_check.get_active(),
+            auto_setup=True,
+            display_enabled=self.display_switch.get_active(),
+            display_screen_off=self.screen_off_check.get_active(),
+            display_audio=self.audio_check.get_active(),
+            display_fullscreen=self.fullscreen_check.get_active(),
+            display_max_fps=int(self.fps_combo.get_active_id() or 60),
+            display_bit_rate=self.bitrate_combo.get_active_id() or "8M",
+            display_max_size=int(self.size_combo.get_active_id() or 0),
+            display_video_codec=self.codec_combo.get_active_id() or "h264",
+            display_serial=self._config.get("display_serial"),
         )
-        cmd = _wrap_privileged(inner_cmd)
-        self._append_log(f"Launching {bt_name} ({preset_id})...")
-        self._set_running_ui(True)
+        full_cmd = _wrap_privileged(cmd)
+        self._append_log(f"\n=== Starting {self._selected_preset()} ===\n")
 
         try:
-            proc = subprocess.Popen(
-                cmd,
+            self._session_proc = subprocess.Popen(
+                full_cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
             )
-        except OSError as exc:
-            self._append_log(f"Failed to launch session: {exc}")
-            self._set_running_ui(False)
+        except Exception as exc:
+            self._append_log(f"[Failed to start: {exc}]\n")
+            self._session_proc = None
             return
 
-        with self._proc_lock:
-            self._proc = proc
+        self._set_header_pill("Session Active", "pill-active")
+        self._sync_action_sensitivity()
+        threading.Thread(
+            target=self._stream_session_output,
+            args=(self._session_proc,),
+            daemon=True,
+        ).start()
 
-        threading.Thread(target=self._stream_process_output, args=(proc,), daemon=True).start()
-
-    def _stream_process_output(self, proc):
+    def _stream_session_output(self, proc):
         try:
-            if proc.stdout is not None:
-                for line in proc.stdout:
-                    GLib.idle_add(self._append_log, line.rstrip("\n"))
-        except OSError:
+            for line in proc.stdout:
+                GLib.idle_add(self._append_log, line)
+        except Exception:
             pass
-        code = proc.wait()
-        GLib.idle_add(self._on_session_exited, proc, code)
+        rc = proc.wait()
+        GLib.idle_add(self._on_session_exited, rc)
 
-    def _on_session_exited(self, proc, code):
-        with self._proc_lock:
-            if self._proc is proc:
-                self._proc = None
-        self._set_running_ui(False)
-        self._refresh_bluez_status()
-        if code in (126, 127):
-            self._append_log("Authentication canceled or pkexec denied.")
-        elif code not in (0, -15, 130):
-            self._append_log(f"Session exited with code {code}.")
+    def _on_session_exited(self, rc):
+        self._session_proc = None
+        if rc == 0:
+            self._append_log("\n[Session stopped cleanly]\n")
+            self._set_header_pill("Bluetooth Ready", "pill-ready")
+        else:
+            self._append_log(f"\n[Session exited with code {rc}]\n")
+            self._set_header_pill(f"Exited ({rc})", "pill-error")
+        self._sync_action_sensitivity()
+        self._refresh_all_async()
         return False
 
     def _stop_session(self):
-        with self._proc_lock:
-            proc = self._proc
+        proc = self._session_proc
         if proc is None:
             return
-        self._append_log("Stopping BTPlay session...")
-        if proc.stdin is not None:
-            try:
-                proc.stdin.write("STOP\n")
+        self._append_log("\n[Stopping session...]\n")
+        self.start_btn.set_sensitive(False)
+        try:
+            if proc.stdin:
+                proc.stdin.write("stop\n")
                 proc.stdin.flush()
-                proc.stdin.close()
-            except OSError:
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
                 pass
 
-    def _run_bluez_action(self, action):
-        cmd = _wrap_privileged([*_resolve_cli_exec(), "bluez", action])
-        self._append_log(f"Running BlueZ {action}...")
-
-        def worker():
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            output = (res.stdout or "") + (res.stderr or "")
-            for line in output.splitlines():
-                if line.strip():
-                    GLib.idle_add(self._append_log, line)
-            GLib.idle_add(self._refresh_bluez_status)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_find_companion_clicked(self, _widget):
-        self._append_log("Scanning Wi-Fi for BTPlay Companion app...")
-
-        def worker():
-            found = discover_companion_devices()
-            if not found:
-                GLib.idle_add(
-                    self._append_log,
-                    "No BTPlay Companion found via mDNS. Tap Start in the Android app or type IP:Port manually.",
-                )
-                return
-            name, target = found[0]
-            GLib.idle_add(self._comp_target_entry.set_text, target)
-            GLib.idle_add(self._append_log, f"Found '{name}' at {target}")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_pair_wifi_clicked(self, _widget):
-        dialog = Gtk.Dialog(
-            title="Pair / Connect Android ADB Wi-Fi",
-            transient_for=self,
-            flags=0,
-        )
-        dialog.add_buttons(
-            Gtk.STOCK_CANCEL,
-            Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_OK,
-            Gtk.ResponseType.OK,
-        )
-        dialog.set_default_size(380, 180)
-        box = dialog.get_content_area()
-        box.set_spacing(8)
-        box.set_border_width(12)
-
-        hint = Gtk.Label(
-            label="Android: Developer Options -> Wireless debugging -> Pair device with pairing code.\n"
-            "Leave Pairing Code empty to connect directly to IP:Port.",
-            xalign=0,
-        )
-        hint.set_line_wrap(True)
-        box.pack_start(hint, False, False, 0)
-
-        addr_entry = Gtk.Entry()
-        addr_entry.set_placeholder_text("IP:Port (e.g. 192.168.1.25:37123)")
-        existing = self._wifi_entry.get_text().strip()
-        if existing:
-            addr_entry.set_text(existing)
-        box.pack_start(addr_entry, False, False, 0)
-
-        code_entry = Gtk.Entry()
-        code_entry.set_placeholder_text("6-digit Pairing Code (optional for direct connect)")
-        box.pack_start(code_entry, False, False, 0)
-
-        dialog.show_all()
-        response = dialog.run()
-        addr = addr_entry.get_text().strip()
-        code = code_entry.get_text().strip()
-        dialog.destroy()
-
-        if response != Gtk.ResponseType.OK or not addr:
-            return
-
-        def worker():
-            try:
-                if code:
-                    msg, connected_target = pair_wifi_device(addr, code)
-                    GLib.idle_add(self._append_log, msg)
-                    if connected_target:
-                        GLib.idle_add(self._wifi_entry.set_text, connected_target)
-                        GLib.idle_add(
-                            self._append_log,
-                            f"Connected wirelessly and saved target: {connected_target}",
-                        )
-                    else:
-                        GLib.idle_add(
-                            self._append_log,
-                            "Paired! Now enter the Wireless Debugging IP:Port (or leave blank for Auto mDNS).",
-                        )
-                else:
-                    target, msg = connect_wifi_device(addr)
-                    GLib.idle_add(self._wifi_entry.set_text, target)
-                    GLib.idle_add(self._append_log, f"{msg} (saved {target})")
-            except Exception as exc:
-                GLib.idle_add(self._append_log, f"Wi-Fi setup error: {exc}")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_doctor_clicked(self, _widget):
-        cmd = [*_resolve_cli_exec(), "doctor"]
-
-        def worker():
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            output = (res.stdout or "") + (res.stderr or "")
-            for line in output.splitlines():
-                GLib.idle_add(self._append_log, line)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_delete_event(self, _widget, _event):
-        self._stop_session()
+    def _on_delete_event(self, _window, _event):
+        if self._session_proc is not None:
+            self._stop_session()
+            deadline = time.monotonic() + 2.5
+            while self._session_proc is not None and time.monotonic() < deadline:
+                if self._session_proc.poll() is not None:
+                    break
+                time.sleep(0.05)
         return False
 
 
 class BTPlayApplication(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="dev.btplay.app")
+        self.window = None
 
     def do_activate(self):
-        win = self.get_active_window()
-        if win is None:
-            win = BTPlayWindow(self)
-        win.show_all()
-        win.present()
+        _apply_css()
+        if self.window is None:
+            self.window = BTPlayWindow(self)
+        self.window.show_all()
+        self.window.present()
 
 
 def launch_gui():
-    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-        raise RuntimeError(
-            "No graphical display detected (DISPLAY/WAYLAND_DISPLAY not set). Use the btplay CLI."
-        )
     app = BTPlayApplication()
     return app.run(None)

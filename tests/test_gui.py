@@ -6,24 +6,22 @@ from btplay.cli import main
 
 class TestGuiHelpers(unittest.TestCase):
     def test_build_start_command_with_display_and_devices(self):
-        with patch("btplay.gui._resolve_cli_exec", return_value=["/usr/local/bin/btplay"]):
+        with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
             cmd = gui._build_start_command(
                 preset="kbm",
-                kbd_path="/dev/input/event6",
-                mouse_path="/dev/input/event5",
+                keyboard="/dev/input/event6",
+                mouse="/dev/input/event5",
                 grab=True,
                 auto_setup=True,
                 display_enabled=True,
-                screen_off=True,
-                audio=True,
-                fullscreen=False,
-                max_fps="60",
-                bit_rate="16M",
-                serial="XYZ123",
-                max_size="1280",
-                video_codec="h264",
-                wifi_target="192.168.1.25:5555",
-                tuning="wifi_24ghz",
+                display_screen_off=True,
+                display_audio=True,
+                display_fullscreen=False,
+                display_max_fps=60,
+                display_bit_rate="8M",
+                display_max_size=1280,
+                display_video_codec="h264",
+                display_serial="XYZ123",
             )
             self.assertEqual(
                 cmd,
@@ -42,39 +40,32 @@ class TestGuiHelpers(unittest.TestCase):
                     "--max-fps",
                     "60",
                     "--bit-rate",
-                    "16M",
+                    "8M",
                     "--max-size",
                     "1280",
                     "--video-codec",
                     "h264",
-                    "--wifi",
-                    "192.168.1.25:5555",
-                    "--tuning",
-                    "wifi_24ghz",
                     "--serial",
                     "XYZ123",
                 ],
             )
 
-    def test_build_start_command_companion_mode(self):
-        with patch("btplay.gui._resolve_cli_exec", return_value=["/usr/local/bin/btplay"]):
+    def test_build_start_command_uncapped_fps_and_no_audio(self):
+        with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
             cmd = gui._build_start_command(
                 preset="minecraft",
-                kbd_path="/dev/input/event6",
-                mouse_path="/dev/input/event5",
-                grab=True,
-                auto_setup=True,
+                keyboard="/dev/input/event6",
+                mouse="/dev/input/event5",
+                grab=False,
+                auto_setup=False,
                 display_enabled=True,
-                screen_off=True,
-                audio=True,
-                fullscreen=True,
-                max_fps="",
-                bit_rate="",
-                serial="",
-                display_source="companion",
-                companion_code="482910",
-                companion_target="192.168.1.44:42111",
-                tuning="wifi_24ghz",
+                display_screen_off=False,
+                display_audio=False,
+                display_fullscreen=True,
+                display_max_fps=0,
+                display_bit_rate="12M",
+                display_max_size=0,
+                display_video_codec="h265",
             )
             self.assertEqual(
                 cmd,
@@ -88,15 +79,35 @@ class TestGuiHelpers(unittest.TestCase):
                     "/dev/input/event6",
                     "--mouse",
                     "/dev/input/event5",
-                    "--auto-setup",
-                    "--companion",
-                    "--code",
-                    "482910",
-                    "--target",
-                    "192.168.1.44:42111",
+                    "--no-grab",
+                    "--display",
+                    "--keep-screen-on",
+                    "--no-audio",
                     "--fullscreen",
-                    "--tuning",
-                    "wifi_24ghz",
+                    "--bit-rate",
+                    "12M",
+                    "--video-codec",
+                    "h265",
+                ],
+            )
+
+    def test_build_start_command_bluetooth_only(self):
+        with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
+            cmd = gui._build_start_command(
+                preset="efootball",
+                grab=True,
+                auto_setup=True,
+                display_enabled=False,
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "/usr/local/bin/btplay",
+                    "start",
+                    "--preset",
+                    "efootball",
+                    "--stdin-stop",
+                    "--auto-setup",
                 ],
             )
 
@@ -115,9 +126,8 @@ class TestGuiHelpers(unittest.TestCase):
     def test_app_activate_calls_show_all_and_present(self):
         app = gui.BTPlayApplication()
         fake_win = unittest.mock.MagicMock()
-        with patch.object(app, "get_active_window", return_value=None):
-            with patch("btplay.gui.BTPlayWindow", return_value=fake_win):
-                app.do_activate()
+        with patch("btplay.gui.BTPlayWindow", return_value=fake_win):
+            app.do_activate()
         fake_win.show_all.assert_called_once()
         fake_win.present.assert_called_once()
 

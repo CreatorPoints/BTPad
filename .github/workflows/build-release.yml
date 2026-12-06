@@ -1,15 +1,10 @@
-name: Build and Release BTPlay
+name: BTPlay CI
 
 on:
   push:
     branches:
       - "main"
-    tags:
-      - "v*"
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   test-python:
@@ -19,50 +14,6 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-dbus python3-gi python3-evdev python3-cryptography gir1.2-gtk-3.0 bluez xvfb
+          sudo apt-get install -y python3-dbus python3-gi python3-evdev gir1.2-gtk-3.0 bluez xvfb
       - name: Run Python unit tests
         run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
-
-  build-android-apk:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "17"
-      - name: Ensure Android API 34 and build-tools 34.0.0
-        run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
-          if [[ ! -f "${SDK_DIR}/platforms/android-34/android.jar" ]] || [[ ! -x "${SDK_DIR}/build-tools/34.0.0/aapt2" ]]; then
-            yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_DIR}" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-          fi
-      - name: Build signed companion APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: ./android/build-apk.sh
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: btplay-companion-apk
-          path: android/dist/btplay-companion.apk
-
-  release:
-    needs: [test-python, build-android-apk]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: btplay-companion-apk
-          path: release-assets
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/btplay-companion.apk
-          generate_release_notes: true
