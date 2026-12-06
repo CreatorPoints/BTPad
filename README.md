@@ -108,14 +108,15 @@ sudo btplay start --preset efootball --display --fullscreen
 
 ### Android Companion App (Zero Developer Options)
 
-Prefer not to turn on Android Developer Options? Install **`btplay-companion.apk`** from the [GitHub Releases](https://github.com/CreatorPoints/BTPlay/releases) page (built automatically by GitHub Actions, or locally via `./android/build-apk.sh`):
+Prefer not to turn on Android Developer Options? Download **`btplay-companion.apk`** from the [GitHub Releases](https://github.com/CreatorPoints/BTPlay/releases) page (the app automatically checks GitHub Releases on launch and prompts to update itself when a newer version is available):
 
 1. Open **BTPlay Companion** on your Android phone and tap **Start Companion Stream** — it displays a random **6-digit code** and broadcasts on local Wi-Fi via mDNS.
-2. On your PC in `btplay gui`, pick **BTPlay Companion App (6-digit code)** under Mirror Mode, click **Find Phone** (or leave IP blank for auto mDNS), enter the **6-digit code**, and click **Start**.
-3. Pair Bluetooth once using **Pair / Connect Bluetooth Input** in the Android app to connect to `Default BTPlay`, `eFootball BTPlay`, or `Minecraft BTPlay`.
+2. On your PC in `btplay gui`, set Screen & Audio Mirror to **BTPlay Companion App (6-Digit Code)**, click **Find Phone** (or leave IP blank for auto mDNS), enter the **6-digit code**, and click **Start**.
+3. Pair Bluetooth once using **Pair / Connect Bluetooth Input** in the Android app to connect to `Default BTPlay`, `KBM BTPlay`, `eFootball BTPlay`, or `Minecraft BTPlay`.
 
 > [!NOTE]
-> The Companion App authenticates over TLS with mutual HMAC-SHA256 bound to the 6-digit code (`MediaProjection` video + Android 10+ `AudioPlaybackCapture` audio). For turning the physical phone screen completely off (`--turn-screen-off`), use **ADB / scrcpy** mode below.
+> The Companion App performs an ephemeral **ECDH P-256** key exchange with mutual **HMAC-SHA256** authentication bound to the 6-digit code and encrypts video/audio frames with **AES-256-GCM**. For turning the physical phone screen completely off (`--turn-screen-off`), use **USB / Wireless ADB (scrcpy)** mode.
+> If maintaining your own fork, set GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_PASS`, `ANDROID_KEY_ALIAS`) so release APKs use one persistent signing certificate for seamless in-place Android updates.
 
 ### USB & Wi-Fi Display + Audio Mirroring (`scrcpy`)
 

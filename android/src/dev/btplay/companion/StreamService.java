@@ -33,16 +33,25 @@ import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
-import javax.net.ssl.SSLServerSocket;
 
 public final class StreamService extends Service {
     public static final String ACTION_START = "dev.btplay.companion.START";
@@ -58,8 +67,8 @@ public final class StreamService extends Service {
 
     private static final String CHANNEL_ID = "btplay_stream_channel";
     private static final int NOTIF_ID = 4101;
-    private static final int FRAME_VIDEO = 1;
-    private static final int FRAME_AUDIO = 2;
+    private static final byte FRAME_VIDEO = 1;
+    private static final byte FRAME_AUDIO = 2;
     private static final int MAX_AUTH_FAILURES = 5;
 
     public static volatile boolean isRunning = false;
@@ -75,16 +84,17 @@ public final class StreamService extends Service {
     private VirtualDisplay virtualDisplay;
     private MediaCodec videoCodec;
     private AudioRecord audioRecord;
-    private SSLServerSocket serverSocket;
+    private ServerSocket serverSocket;
     private Socket activeClient;
     private DataOutputStream clientOut;
+    private SecretKeySpec sessionAesKey;
+    private long frameSeq = 0;
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdListener;
     private Thread acceptThread;
     private Thread videoThread;
     private Thread audioThread;
 
-    private TlsIdentity tlsIdentity;
     private int failedAuthAttempts = 0;
     private String qualityPreset = "auto";
     private boolean audioRequested = true;
@@ -113,7 +123,9 @@ public final class StreamService extends Service {
         }
         if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
-            Intent data = intent.getParcelableExtra(EXTRA_DATA);
+            Intent data = Build.VERSION.SDK_INT >= 33
+                ? intent.getParcelableExtra(EXTRA_DATA, Intent.class)
+                : intent.getParcelableExtra(EXTRA_DATA);
             qualityPreset = intent.getStringExtra(EXTRA_QUALITY);
             if (qualityPreset == null) {
                 qualityPreset = "auto";
@@ -157,7 +169,6 @@ public final class StreamService extends Service {
         }
 
         try {
-            tlsIdentity = TlsIdentity.loadOrCreate();
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             projection = mpm.getMediaProjection(resultCode, data);
             if (projection == null) {
@@ -171,9 +182,7 @@ public final class StreamService extends Service {
                 }
             }, null);
 
-            serverSocket = (SSLServerSocket) tlsIdentity.sslContext
-                .getServerSocketFactory()
-                .createServerSocket(0);
+            serverSocket = new ServerSocket(0);
             serverSocket.setReuseAddress(true);
             int port = serverSocket.getLocalPort();
             String ip = findLocalIpv4();
@@ -217,31 +226,37 @@ public final class StreamService extends Service {
             BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(sock.getOutputStream(), 65536));
 
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
+            kpg.initialize(new ECGenParameterSpec("secp256r1"), secureRandom);
+            KeyPair serverKp = kpg.generateKeyPair();
+            byte[] serverPubDer = serverKp.getPublic().getEncoded();
+
             byte[] serverNonce = new byte[32];
             secureRandom.nextBytes(serverNonce);
-            String hello = "BTPLAY1 " + toHex(serverNonce) + "\n";
+            String hello = "BTPLAY2 " + toHex(serverPubDer) + " " + toHex(serverNonce) + "\n";
             out.write(hello.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
-            String authLine = readAsciiLine(in, 512);
+            String authLine = readAsciiLine(in, 2048);
             if (authLine == null || !authLine.startsWith("AUTH ")) {
                 sock.close();
                 return;
             }
             String[] parts = authLine.split(" ");
-            if (parts.length < 3) {
+            if (parts.length < 4) {
                 sock.close();
                 return;
             }
-            byte[] clientNonce = fromHex(parts[1]);
-            byte[] clientProof = fromHex(parts[2]);
-            String clientProfile = parts.length >= 4 ? parts[3] : qualityPreset;
-            if (clientNonce == null || clientProof == null || clientNonce.length != 32) {
+            byte[] clientPubDer = fromHex(parts[1]);
+            byte[] clientNonce = fromHex(parts[2]);
+            byte[] clientProof = fromHex(parts[3]);
+            String clientProfile = parts.length >= 5 ? parts[4] : qualityPreset;
+            if (clientPubDer == null || clientNonce == null || clientProof == null || clientNonce.length != 32) {
                 sock.close();
                 return;
             }
 
-            byte[] expectedProof = computeProof("BTPLAY-CLIENT", currentCode, tlsIdentity.certSha256, serverNonce, clientNonce);
+            byte[] expectedProof = computeProof("BTPLAY2-C", currentCode, serverPubDer, clientPubDer, serverNonce, clientNonce);
             if (!MessageDigest.isEqual(expectedProof, clientProof)) {
                 failedAuthAttempts++;
                 out.write("ERR AUTH\n".getBytes(StandardCharsets.US_ASCII));
@@ -257,8 +272,21 @@ public final class StreamService extends Service {
                 return;
             }
 
+            PublicKey clientPub = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(clientPubDer));
+            KeyAgreement ka = KeyAgreement.getInstance("ECDH");
+            ka.init(serverKp.getPrivate());
+            ka.doPhase(clientPub, true);
+            byte[] ecdhSecret = ka.generateSecret();
+
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            sha256.update(ecdhSecret);
+            sha256.update(serverNonce);
+            sha256.update(clientNonce);
+            sha256.update(currentCode.getBytes(StandardCharsets.UTF_8));
+            SecretKeySpec derivedKey = new SecretKeySpec(sha256.digest(), "AES");
+
             failedAuthAttempts = 0;
-            byte[] serverProof = computeProof("BTPLAY-SERVER", currentCode, tlsIdentity.certSha256, clientNonce, serverNonce);
+            byte[] serverProof = computeProof("BTPLAY2-S", currentCode, clientPubDer, serverPubDer, clientNonce, serverNonce);
             boolean canAudio = audioRequested && Build.VERSION.SDK_INT >= 29;
             String okLine = "OK " + toHex(serverProof) + " " + (canAudio ? "1" : "0") + "\n";
             out.write(okLine.getBytes(StandardCharsets.US_ASCII));
@@ -268,6 +296,8 @@ public final class StreamService extends Service {
                 closeClientStreams();
                 activeClient = sock;
                 clientOut = out;
+                sessionAesKey = derivedKey;
+                frameSeq = 0;
             }
 
             currentStatus = "Connected & streaming to PC";
@@ -385,11 +415,12 @@ public final class StreamService extends Service {
                 if (idx >= 0) {
                     ByteBuffer buf = videoCodec.getOutputBuffer(idx);
                     if (buf != null && info.size > 0) {
-                        byte[] payload = new byte[info.size];
+                        byte[] plain = new byte[1 + info.size];
+                        plain[0] = FRAME_VIDEO;
                         buf.position(info.offset);
                         buf.limit(info.offset + info.size);
-                        buf.get(payload);
-                        sendFrame(FRAME_VIDEO, payload, payload.length);
+                        buf.get(plain, 1, info.size);
+                        sendEncryptedFrame(plain);
                     }
                     videoCodec.releaseOutputBuffer(idx, false);
                 }
@@ -405,7 +436,10 @@ public final class StreamService extends Service {
             try {
                 int read = audioRecord.read(buf, 0, buf.length);
                 if (read > 0) {
-                    sendFrame(FRAME_AUDIO, buf, read);
+                    byte[] plain = new byte[1 + read];
+                    plain[0] = FRAME_AUDIO;
+                    System.arraycopy(buf, 0, plain, 1, read);
+                    sendEncryptedFrame(plain);
                 }
             } catch (Exception exc) {
                 break;
@@ -413,14 +447,20 @@ public final class StreamService extends Service {
         }
     }
 
-    private void sendFrame(int type, byte[] data, int len) throws IOException {
+    private void sendEncryptedFrame(byte[] plain) throws Exception {
         synchronized (writeLock) {
-            if (clientOut == null) {
+            if (clientOut == null || sessionAesKey == null) {
                 return;
             }
-            clientOut.writeByte(type);
-            clientOut.writeInt(len);
-            clientOut.write(data, 0, len);
+            byte[] nonce = new byte[12];
+            ByteBuffer.wrap(nonce).putInt(0).putLong(frameSeq++);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, sessionAesKey, new GCMParameterSpec(128, nonce));
+            cipher.updateAAD(nonce);
+            byte[] ciphertext = cipher.doFinal(plain);
+            clientOut.writeInt(ciphertext.length);
+            clientOut.write(nonce);
+            clientOut.write(ciphertext);
             clientOut.flush();
         }
     }
@@ -457,6 +497,8 @@ public final class StreamService extends Service {
     }
 
     private void closeClientStreams() {
+        sessionAesKey = null;
+        frameSeq = 0;
         if (clientOut != null) {
             try {
                 clientOut.close();
@@ -568,7 +610,7 @@ public final class StreamService extends Service {
         return new Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("BTPlay Companion")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pi)
             .setOngoing(true)
             .build();
@@ -579,13 +621,21 @@ public final class StreamService extends Service {
         nm.notify(NOTIF_ID, buildNotification(text));
     }
 
-    private static byte[] computeProof(String domain, String code, byte[] certSha256, byte[] a, byte[] b) throws Exception {
+    private static byte[] computeProof(
+        String domain,
+        String code,
+        byte[] keyA,
+        byte[] keyB,
+        byte[] nonceA,
+        byte[] nonceB
+    ) throws Exception {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(code.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
         mac.update(domain.getBytes(StandardCharsets.US_ASCII));
-        mac.update(certSha256);
-        mac.update(a);
-        mac.update(b);
+        mac.update(keyA);
+        mac.update(keyB);
+        mac.update(nonceA);
+        mac.update(nonceB);
         return mac.doFinal();
     }
 

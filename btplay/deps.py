@@ -3,32 +3,32 @@ import os
 import shutil
 import subprocess
 
-REQUIRED_MODULES = ("dbus", "gi.repository.GLib", "evdev")
+REQUIRED_MODULES = ("dbus", "gi.repository.GLib", "evdev", "cryptography")
 REQUIRED_COMMANDS = ("hciconfig", "systemctl")
 
 PACKAGE_MANAGERS = (
     (
         "apt-get",
         ["apt-get", "update"],
-        ["apt-get", "install", "-y", "python3-dbus", "python3-gi", "python3-evdev", "bluez"],
+        ["apt-get", "install", "-y", "python3-dbus", "python3-gi", "python3-evdev", "python3-cryptography", "bluez"],
         {"DEBIAN_FRONTEND": "noninteractive"},
     ),
     (
         "dnf",
         None,
-        ["dnf", "install", "-y", "python3-dbus", "python3-gobject", "python3-evdev", "bluez", "bluez-deprecated"],
+        ["dnf", "install", "-y", "python3-dbus", "python3-gobject", "python3-evdev", "python3-cryptography", "bluez", "bluez-deprecated"],
         {},
     ),
     (
         "pacman",
         None,
-        ["pacman", "-Sy", "--noconfirm", "--needed", "python-dbus", "python-gobject", "python-evdev", "bluez", "bluez-utils"],
+        ["pacman", "-Sy", "--noconfirm", "--needed", "python-dbus", "python-gobject", "python-evdev", "python-cryptography", "bluez", "bluez-utils"],
         {},
     ),
     (
         "zypper",
         None,
-        ["zypper", "--non-interactive", "install", "python3-dbus-python", "python3-gobject", "python3-evdev", "bluez", "bluez-deprecated"],
+        ["zypper", "--non-interactive", "install", "python3-dbus-python", "python3-gobject", "python3-evdev", "python3-cryptography", "bluez", "bluez-deprecated"],
         {},
     ),
 )

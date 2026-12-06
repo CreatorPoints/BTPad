@@ -4,10 +4,13 @@ import os
 import re
 import shutil
 import socket
-import ssl
 import struct
 import subprocess
 import threading
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from btplay.display import (
     _desktop_user_spawn_kwargs,
     detect_wifi_band,
@@ -18,7 +21,8 @@ FRAME_VIDEO = 1
 FRAME_AUDIO = 2
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 CODE_RE = re.compile(r"^\d{6}$")
-HEADER_STRUCT = struct.Struct(">BI")
+LEN_STRUCT = struct.Struct(">I")
+NONCE_STRUCT = struct.Struct(">IQ")
 
 
 def validate_pairing_code(code):
@@ -64,15 +68,15 @@ def discover_companion_devices(timeout=2.5):
     return found
 
 
-def compute_companion_proof(domain, code, cert_sha256, nonce_a, nonce_b):
+def compute_companion_proof(domain, code, key_a, key_b, nonce_a, nonce_b):
     return hmac.new(
         code.encode("utf-8"),
-        domain.encode("ascii") + cert_sha256 + nonce_a + nonce_b,
+        domain.encode("ascii") + key_a + key_b + nonce_a + nonce_b,
         hashlib.sha256,
     ).digest()
 
 
-def _read_line(sock, max_len=512):
+def _read_line(sock, max_len=2048):
     buf = bytearray()
     while len(buf) < max_len:
         chunk = sock.recv(1)
@@ -116,57 +120,63 @@ def connect_and_authenticate(host_port, code, quality="auto", timeout=8.0):
     clean_code = validate_pairing_code(code)
     profile = _resolve_companion_quality(quality)
 
-    raw_sock = socket.create_connection((host, port), timeout=timeout)
-    raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock = socket.create_connection((host, port), timeout=timeout)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.settimeout(timeout)
 
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
-    tls_sock.settimeout(timeout)
+    try:
+        hello = _read_line(sock)
+        if not hello or not hello.startswith("BTPLAY2 "):
+            raise RuntimeError("Unexpected companion protocol greeting (update Android Companion app)")
+        hello_parts = hello.split(" ")
+        if len(hello_parts) != 3:
+            raise RuntimeError("Malformed companion handshake greeting")
+        server_pub_der = bytes.fromhex(hello_parts[1])
+        server_nonce = bytes.fromhex(hello_parts[2])
+        if len(server_nonce) != 32:
+            raise RuntimeError("Invalid server nonce length")
 
-    cert_der = tls_sock.getpeercert(binary_form=True)
-    if not cert_der:
-        tls_sock.close()
-        raise RuntimeError("Companion device did not present a TLS certificate")
-    cert_sha256 = hashlib.sha256(cert_der).digest()
+        server_pub = serialization.load_der_public_key(server_pub_der)
+        client_priv = ec.generate_private_key(ec.SECP256R1())
+        client_pub_der = client_priv.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        ecdh_secret = client_priv.exchange(ec.ECDH(), server_pub)
 
-    hello = _read_line(tls_sock)
-    if not hello or not hello.startswith("BTPLAY1 "):
-        tls_sock.close()
-        raise RuntimeError("Invalid companion handshake greeting")
-    server_nonce = bytes.fromhex(hello.split(" ", 1)[1])
-    if len(server_nonce) != 32:
-        tls_sock.close()
-        raise RuntimeError("Invalid server nonce length")
+        client_nonce = os.urandom(32)
+        client_proof = compute_companion_proof(
+            "BTPLAY2-C", clean_code, server_pub_der, client_pub_der, server_nonce, client_nonce
+        )
+        auth_msg = (
+            f"AUTH {client_pub_der.hex()} {client_nonce.hex()} {client_proof.hex()} {profile}\n"
+        ).encode("ascii")
+        sock.sendall(auth_msg)
 
-    client_nonce = os.urandom(32)
-    client_proof = compute_companion_proof(
-        "BTPLAY-CLIENT", clean_code, cert_sha256, server_nonce, client_nonce
-    )
-    auth_msg = f"AUTH {client_nonce.hex()} {client_proof.hex()} {profile}\n".encode("ascii")
-    tls_sock.sendall(auth_msg)
+        reply = _read_line(sock)
+        if not reply or reply.startswith("ERR"):
+            raise PermissionError("Invalid 6-digit pairing code rejected by phone")
+        parts = reply.split(" ")
+        if len(parts) < 3 or parts[0] != "OK":
+            raise RuntimeError("Unexpected authentication response from phone")
 
-    reply = _read_line(tls_sock)
-    if not reply or reply.startswith("ERR"):
-        tls_sock.close()
-        raise PermissionError("Invalid 6-digit pairing code rejected by phone")
-    parts = reply.split(" ")
-    if len(parts) < 3 or parts[0] != "OK":
-        tls_sock.close()
-        raise RuntimeError("Unexpected authentication response from phone")
+        server_proof = bytes.fromhex(parts[1])
+        expected_server = compute_companion_proof(
+            "BTPLAY2-S", clean_code, client_pub_der, server_pub_der, client_nonce, server_nonce
+        )
+        if not hmac.compare_digest(expected_server, server_proof):
+            raise PermissionError("Phone server proof mismatch")
 
-    server_proof = bytes.fromhex(parts[1])
-    expected_server = compute_companion_proof(
-        "BTPLAY-SERVER", clean_code, cert_sha256, client_nonce, server_nonce
-    )
-    if not hmac.compare_digest(expected_server, server_proof):
-        tls_sock.close()
-        raise PermissionError("Phone server proof mismatch")
-
-    audio_enabled = parts[2] == "1"
-    tls_sock.settimeout(None)
-    return tls_sock, audio_enabled, profile
+        session_key = hashlib.sha256(
+            ecdh_secret + server_nonce + client_nonce + clean_code.encode("utf-8")
+        ).digest()
+        aesgcm = AESGCM(session_key)
+        audio_enabled = parts[2] == "1"
+        sock.settimeout(None)
+        return sock, aesgcm, audio_enabled, profile
+    except Exception:
+        sock.close()
+        raise
 
 
 def _find_video_player_cmd(fullscreen=False):
@@ -239,6 +249,7 @@ class CompanionMirror:
         self.audio = audio
         self.on_log = on_log or print
         self._sock = None
+        self._aesgcm = None
         self._video_proc = None
         self._audio_proc = None
         self._stop_event = threading.Event()
@@ -256,10 +267,11 @@ class CompanionMirror:
             self.on_log(f"Discovered companion '{name}' at {target}")
 
         self._stop_event.clear()
-        sock, audio_available, profile = connect_and_authenticate(
+        sock, aesgcm, audio_available, profile = connect_and_authenticate(
             target, self.code, quality=self.quality
         )
         self._sock = sock
+        self._aesgcm = aesgcm
 
         spawn_kwargs = _desktop_user_spawn_kwargs()
         video_cmd = _find_video_player_cmd(fullscreen=self.fullscreen)
@@ -291,13 +303,23 @@ class CompanionMirror:
         return self._thread
 
     def _pump_loop(self):
+        expected_seq = 0
         try:
             while not self._stop_event.is_set() and self._sock is not None:
-                hdr = _recv_exact(self._sock, HEADER_STRUCT.size)
-                frame_type, length = HEADER_STRUCT.unpack(hdr)
-                if length <= 0 or length > MAX_FRAME_BYTES:
+                len_bytes = _recv_exact(self._sock, LEN_STRUCT.size)
+                (cipher_len,) = LEN_STRUCT.unpack(len_bytes)
+                if cipher_len <= 16 or cipher_len > MAX_FRAME_BYTES:
                     break
-                payload = _recv_exact(self._sock, length)
+                nonce = _recv_exact(self._sock, NONCE_STRUCT.size)
+                if nonce != NONCE_STRUCT.pack(0, expected_seq):
+                    break
+                expected_seq += 1
+                ciphertext = _recv_exact(self._sock, cipher_len)
+                plain = self._aesgcm.decrypt(nonce, ciphertext, nonce)
+                if not plain:
+                    continue
+                frame_type = plain[0]
+                payload = plain[1:]
                 if frame_type == FRAME_VIDEO and self._video_proc is not None:
                     try:
                         self._video_proc.stdin.write(payload)
@@ -310,7 +332,7 @@ class CompanionMirror:
                         self._audio_proc.stdin.flush()
                     except (BrokenPipeError, OSError):
                         self._audio_proc = None
-        except (EOFError, OSError):
+        except (EOFError, OSError, InvalidTag):
             pass
         finally:
             self.stop()

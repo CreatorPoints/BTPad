@@ -10,13 +10,13 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from btplay.bluez_setup import get_bluez_status
+from btplay.companion import discover_companion_devices, validate_pairing_code
 from btplay.config import (
     list_custom_profiles,
     load_config,
     resolve_keymap,
     save_config,
 )
-from btplay.companion import discover_companion_devices, validate_pairing_code
 from btplay.devices import discover_keyboards, discover_mice
 from btplay.display import (
     connect_wifi_device,
@@ -143,7 +143,7 @@ def _wrap_privileged(cmd):
 class BTPlayWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="BTPlay")
-        self.set_default_size(780, 760)
+        self.set_default_size(780, 740)
         self.set_border_width(12)
         self.set_icon_name("btplay")
         local_icon = os.path.join(
@@ -205,8 +205,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         preset_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         top_box.pack_start(preset_col, True, True, 0)
 
-        preset_title = Gtk.Label(label="Preset Profile", xalign=0)
-        preset_col.pack_start(preset_title, False, False, 0)
+        preset_col.pack_start(Gtk.Label(label="Preset Profile", xalign=0), False, False, 0)
 
         self._preset_combo = Gtk.ComboBoxText()
         self._preset_combo.connect("changed", self._on_preset_changed)
@@ -256,35 +255,29 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         refresh_btn.connect("clicked", self._on_refresh_devices_clicked)
         input_box.pack_start(refresh_btn, False, False, 0)
 
-        self._grab_check = Gtk.CheckButton(label="Grab keyboard/mouse exclusively while connected")
+        self._grab_check = Gtk.CheckButton(label="Grab keyboard/mouse exclusively")
         self._grab_check.connect("toggled", self._on_setting_changed)
         input_box.pack_start(self._grab_check, False, False, 0)
 
-        self._auto_bluez_check = Gtk.CheckButton(label="Auto-configure BlueZ (--noplugin=input) on start")
+        self._auto_bluez_check = Gtk.CheckButton(label="Auto-setup BlueZ (--noplugin=input)")
         self._auto_bluez_check.connect("toggled", self._on_setting_changed)
         input_box.pack_start(self._auto_bluez_check, False, False, 0)
 
-        display_frame = Gtk.Frame(label=" Display & Audio Mirror (USB / Wi-Fi) ")
+        display_frame = Gtk.Frame(label=" Screen & Audio Mirror ")
         columns.pack_start(display_frame, True, True, 0)
         display_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         display_box.set_border_width(10)
         display_frame.add(display_box)
 
-        self._display_check = Gtk.CheckButton(label="Mirror phone screen & audio (Auto USB -> Wi-Fi)")
-        self._display_check.connect("toggled", self._on_display_toggled)
-        display_box.pack_start(self._display_check, False, False, 0)
+        self._mode_combo = Gtk.ComboBoxText()
+        self._mode_combo.append("off", "Off (Bluetooth Input Only)")
+        self._mode_combo.append("companion", "BTPlay Companion App (6-Digit Code)")
+        self._mode_combo.append("scrcpy", "USB / Wireless ADB (scrcpy, Screen Off)")
+        self._mode_combo.connect("changed", self._on_display_toggled)
+        display_box.pack_start(self._mode_combo, False, False, 0)
 
         self._display_opts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         display_box.pack_start(self._display_opts_box, False, False, 0)
-
-        source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._display_opts_box.pack_start(source_row, False, False, 0)
-        source_row.pack_start(Gtk.Label(label="Mode:", xalign=0), False, False, 0)
-        self._source_combo = Gtk.ComboBoxText()
-        self._source_combo.append("scrcpy", "ADB / scrcpy (USB or Wireless Debugging)")
-        self._source_combo.append("companion", "BTPlay Companion App (6-digit code)")
-        self._source_combo.connect("changed", self._on_display_toggled)
-        source_row.pack_start(self._source_combo, True, True, 0)
 
         self._comp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._display_opts_box.pack_start(self._comp_box, False, False, 0)
@@ -293,7 +286,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._comp_box.pack_start(comp_code_row, False, False, 0)
         comp_code_row.pack_start(Gtk.Label(label="6-Digit Code:", xalign=0), False, False, 0)
         self._comp_code_entry = Gtk.Entry()
-        self._comp_code_entry.set_placeholder_text("Enter code from Android app")
+        self._comp_code_entry.set_placeholder_text("Code from phone")
         self._comp_code_entry.set_max_length(6)
         comp_code_row.pack_start(self._comp_code_entry, True, True, 0)
 
@@ -315,39 +308,66 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._screen_off_check.connect("toggled", self._on_setting_changed)
         self._scrcpy_box.pack_start(self._screen_off_check, False, False, 0)
 
-        self._audio_check = Gtk.CheckButton(label="Forward stereo audio")
+        wifi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._scrcpy_box.pack_start(wifi_row, False, False, 0)
+        wifi_row.pack_start(Gtk.Label(label="ADB Wi-Fi:", xalign=0), False, False, 0)
+        self._wifi_entry = Gtk.Entry()
+        self._wifi_entry.set_placeholder_text("Auto USB / mDNS")
+        self._wifi_entry.connect("changed", self._on_setting_changed)
+        wifi_row.pack_start(self._wifi_entry, True, True, 0)
+        pair_wifi_btn = Gtk.Button(label="Pair ADB...")
+        pair_wifi_btn.connect("clicked", self._on_pair_wifi_clicked)
+        wifi_row.pack_end(pair_wifi_btn, False, False, 0)
+
+        common_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._display_opts_box.pack_start(common_row, False, False, 0)
+        self._audio_check = Gtk.CheckButton(label="Audio")
         self._audio_check.connect("toggled", self._on_setting_changed)
-        self._display_opts_box.pack_start(self._audio_check, False, False, 0)
-
-        self._fullscreen_check = Gtk.CheckButton(label="Start mirror window in fullscreen")
+        common_row.pack_start(self._audio_check, False, False, 0)
+        self._fullscreen_check = Gtk.CheckButton(label="Fullscreen")
         self._fullscreen_check.connect("toggled", self._on_setting_changed)
-        self._display_opts_box.pack_start(self._fullscreen_check, False, False, 0)
+        common_row.pack_start(self._fullscreen_check, False, False, 0)
 
-        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._scrcpy_box.pack_start(rate_row, False, False, 0)
-        rate_row.pack_start(Gtk.Label(label="Max FPS:", xalign=0), False, False, 0)
+        profile_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._display_opts_box.pack_start(profile_row, False, False, 0)
+        profile_row.pack_start(Gtk.Label(label="Quality:", xalign=0), False, False, 0)
+        self._tuning_combo = Gtk.ComboBoxText()
+        self._tuning_combo.append("auto", "Auto (USB / Wi-Fi Band)")
+        self._tuning_combo.append("usb", "USB Ultra (Native, 16M)")
+        self._tuning_combo.append("wifi_5ghz", "Wi-Fi 5 GHz (1600p, 8M)")
+        self._tuning_combo.append("wifi_24ghz", "Wi-Fi 2.4 GHz (1024p, 3M)")
+        self._tuning_combo.connect("changed", self._on_setting_changed)
+        profile_row.pack_start(self._tuning_combo, True, True, 0)
+
+        adv_expander = Gtk.Expander(label="Advanced scrcpy options")
+        self._scrcpy_box.pack_start(adv_expander, False, False, 0)
+        adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        adv_box.set_border_width(6)
+        adv_expander.add(adv_box)
+
+        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        adv_box.pack_start(rate_row, False, False, 0)
+        rate_row.pack_start(Gtk.Label(label="FPS:", xalign=0), False, False, 0)
         self._fps_combo = Gtk.ComboBoxText()
         for val in ("Native", "60", "90", "120"):
             self._fps_combo.append(val, val)
         self._fps_combo.connect("changed", self._on_setting_changed)
         rate_row.pack_start(self._fps_combo, True, True, 0)
-
-        rate_row.pack_start(Gtk.Label(label="Bit-rate:", xalign=0), False, False, 0)
+        rate_row.pack_start(Gtk.Label(label="Bit:", xalign=0), False, False, 0)
         self._bitrate_combo = Gtk.ComboBoxText()
         for val in ("Auto", "8M", "16M", "24M"):
             self._bitrate_combo.append(val, val)
         self._bitrate_combo.connect("changed", self._on_setting_changed)
         rate_row.pack_start(self._bitrate_combo, True, True, 0)
 
-        tune_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._scrcpy_box.pack_start(tune_row, False, False, 0)
-        tune_row.pack_start(Gtk.Label(label="Max Size:", xalign=0), False, False, 0)
+        tune_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        adv_box.pack_start(tune_row, False, False, 0)
+        tune_row.pack_start(Gtk.Label(label="Size:", xalign=0), False, False, 0)
         self._maxsize_combo = Gtk.ComboBoxText()
         for val in ("Native", "1920", "1280", "1024"):
             self._maxsize_combo.append(val, val)
         self._maxsize_combo.connect("changed", self._on_setting_changed)
         tune_row.pack_start(self._maxsize_combo, True, True, 0)
-
         tune_row.pack_start(Gtk.Label(label="Codec:", xalign=0), False, False, 0)
         self._codec_combo = Gtk.ComboBoxText()
         for val in ("Auto", "h264", "h265"):
@@ -355,33 +375,11 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._codec_combo.connect("changed", self._on_setting_changed)
         tune_row.pack_start(self._codec_combo, True, True, 0)
 
-        profile_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._display_opts_box.pack_start(profile_row, False, False, 0)
-        profile_row.pack_start(Gtk.Label(label="Quality Profile:", xalign=0), False, False, 0)
-        self._tuning_combo = Gtk.ComboBoxText()
-        self._tuning_combo.append("auto", "Auto (USB / Wi-Fi Band)")
-        self._tuning_combo.append("usb", "USB Ultra (Native, 16M)")
-        self._tuning_combo.append("wifi_5ghz", "Wi-Fi 5 GHz Smooth (1600p, 8M)")
-        self._tuning_combo.append("wifi_24ghz", "Wi-Fi 2.4 GHz Coexist (1024p, 3M H.265)")
-        self._tuning_combo.connect("changed", self._on_setting_changed)
-        profile_row.pack_start(self._tuning_combo, True, True, 0)
-
-        wifi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._scrcpy_box.pack_start(wifi_row, False, False, 0)
-        wifi_row.pack_start(Gtk.Label(label="Wi-Fi IP:", xalign=0), False, False, 0)
-        self._wifi_entry = Gtk.Entry()
-        self._wifi_entry.set_placeholder_text("Auto mDNS or ip:port")
-        self._wifi_entry.connect("changed", self._on_setting_changed)
-        wifi_row.pack_start(self._wifi_entry, True, True, 0)
-        pair_wifi_btn = Gtk.Button(label="Pair Wi-Fi...")
-        pair_wifi_btn.connect("clicked", self._on_pair_wifi_clicked)
-        wifi_row.pack_end(pair_wifi_btn, False, False, 0)
-
-        serial_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._scrcpy_box.pack_start(serial_row, False, False, 0)
-        serial_row.pack_start(Gtk.Label(label="ADB Serial:", xalign=0), False, False, 0)
+        serial_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        adv_box.pack_start(serial_row, False, False, 0)
+        serial_row.pack_start(Gtk.Label(label="Serial:", xalign=0), False, False, 0)
         self._serial_entry = Gtk.Entry()
-        self._serial_entry.set_placeholder_text("Auto (USB or Wi-Fi)")
+        self._serial_entry.set_placeholder_text("Auto")
         self._serial_entry.connect("changed", self._on_setting_changed)
         serial_row.pack_start(self._serial_entry, True, True, 0)
 
@@ -422,7 +420,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_min_content_height(210)
+        scrolled.set_min_content_height(200)
         log_outer.pack_start(scrolled, True, True, 0)
 
         self._log_view = Gtk.TextView()
@@ -441,7 +439,11 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             self._populate_devices(cfg)
             self._grab_check.set_active(cfg.get("grab", True))
             self._auto_bluez_check.set_active(cfg.get("auto_setup", True))
-            self._display_check.set_active(cfg.get("display_enabled", False))
+            if not cfg.get("display_enabled", False):
+                self._mode_combo.set_active_id("off")
+            else:
+                src = cfg.get("display_source") or "scrcpy"
+                self._mode_combo.set_active_id(src if src in ("companion", "scrcpy") else "scrcpy")
             self._screen_off_check.set_active(cfg.get("display_screen_off", True))
             self._audio_check.set_active(cfg.get("display_audio", True))
             self._fullscreen_check.set_active(cfg.get("display_fullscreen", False))
@@ -460,9 +462,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             self._tuning_combo.set_active_id(cfg.get("display_tuning") or "auto")
             if self._tuning_combo.get_active_id() is None:
                 self._tuning_combo.set_active_id("auto")
-            self._source_combo.set_active_id(cfg.get("display_source") or "scrcpy")
-            if self._source_combo.get_active_id() is None:
-                self._source_combo.set_active_id("scrcpy")
             self._comp_target_entry.set_text(cfg.get("companion_target", ""))
             self._wifi_entry.set_text(cfg.get("display_wifi_target", ""))
             self._serial_entry.set_text(cfg.get("display_serial", ""))
@@ -561,10 +560,11 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         is_kbm = mode == "kbm"
         self._mouse_combo.set_sensitive(is_kbm)
         self._mouse_title.set_sensitive(is_kbm)
-        self._display_opts_box.set_sensitive(self._display_check.get_active())
-        is_companion = (self._source_combo.get_active_id() or "scrcpy") == "companion"
-        self._comp_box.set_visible(is_companion)
-        self._scrcpy_box.set_visible(not is_companion)
+
+        mirror_mode = self._mode_combo.get_active_id() or "off"
+        self._display_opts_box.set_visible(mirror_mode != "off")
+        self._comp_box.set_visible(mirror_mode == "companion")
+        self._scrcpy_box.set_visible(mirror_mode == "scrcpy")
 
     def _refresh_bluez_status(self):
         status = get_bluez_status()
@@ -575,22 +575,16 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             self._bluez_label.set_text(f"BlueZ service: {svc} | HID mode: Disabled (default laptop mode)")
 
     def _refresh_scrcpy_status(self):
-        scrcpy_bin = find_scrcpy_binary()
         band = detect_wifi_band()
+        scrcpy_bin = find_scrcpy_binary()
         if not scrcpy_bin:
-            self._scrcpy_hint_label.set_text("scrcpy not found. Run './install.sh' to enable USB/Wi-Fi display & audio.")
+            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} (Companion ready)")
             return
         ver = get_scrcpy_version(scrcpy_bin)
-        if ver and ver >= (2, 0):
-            self._scrcpy_hint_label.set_text(
-                f"Ready: scrcpy {ver[0]}.{ver[1]} ({scrcpy_bin}) | Laptop Wi-Fi: {band}"
-            )
-        elif ver:
-            self._scrcpy_hint_label.set_text(
-                f"scrcpy {ver[0]}.{ver[1]} installed (video only). Re-run './install.sh' for audio."
-            )
+        if ver:
+            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} | scrcpy {ver[0]}.{ver[1]} ready")
         else:
-            self._scrcpy_hint_label.set_text(f"scrcpy ready ({scrcpy_bin}).")
+            self._scrcpy_hint_label.set_text(f"Laptop Wi-Fi: {band} | scrcpy ready")
 
     def _save_current_settings(self):
         if self._suppress_save:
@@ -606,6 +600,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
         maxsize_val = self._maxsize_combo.get_active_id() or "Native"
         codec_val = self._codec_combo.get_active_id() or "Auto"
+        mirror_mode = self._mode_combo.get_active_id() or "off"
 
         cfg = load_config()
         cfg.update(
@@ -620,7 +615,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 "mouse_name_match": mouse_match.name if mouse_match else "",
                 "grab": self._grab_check.get_active(),
                 "auto_setup": self._auto_bluez_check.get_active(),
-                "display_enabled": self._display_check.get_active(),
+                "display_enabled": mirror_mode != "off",
+                "display_source": "companion" if mirror_mode == "companion" else "scrcpy",
                 "display_screen_off": self._screen_off_check.get_active(),
                 "display_audio": self._audio_check.get_active(),
                 "display_fullscreen": self._fullscreen_check.get_active(),
@@ -629,7 +625,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 "display_max_size": "" if maxsize_val == "Native" else maxsize_val,
                 "display_video_codec": "" if codec_val == "Auto" else codec_val,
                 "display_tuning": self._tuning_combo.get_active_id() or "auto",
-                "display_source": self._source_combo.get_active_id() or "scrcpy",
                 "companion_target": self._comp_target_entry.get_text().strip(),
                 "display_wifi_target": self._wifi_entry.get_text().strip(),
                 "display_serial": self._serial_entry.get_text().strip(),
@@ -710,10 +705,10 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
         maxsize_val = self._maxsize_combo.get_active_id() or "Native"
         codec_val = self._codec_combo.get_active_id() or "Auto"
-        display_source = self._source_combo.get_active_id() or "scrcpy"
+        mirror_mode = self._mode_combo.get_active_id() or "off"
         comp_code = self._comp_code_entry.get_text().strip()
 
-        if self._display_check.get_active() and display_source == "companion":
+        if mirror_mode == "companion":
             try:
                 comp_code = validate_pairing_code(comp_code)
             except ValueError as exc:
@@ -726,7 +721,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             mouse_path=mouse_path,
             grab=self._grab_check.get_active(),
             auto_setup=self._auto_bluez_check.get_active(),
-            display_enabled=self._display_check.get_active(),
+            display_enabled=mirror_mode != "off",
             screen_off=self._screen_off_check.get_active(),
             audio=self._audio_check.get_active(),
             fullscreen=self._fullscreen_check.get_active(),
@@ -737,7 +732,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             video_codec="" if codec_val == "Auto" else codec_val,
             wifi_target=self._wifi_entry.get_text().strip(),
             tuning=self._tuning_combo.get_active_id() or "auto",
-            display_source=display_source,
+            display_source="companion" if mirror_mode == "companion" else "scrcpy",
             companion_code=comp_code,
             companion_target=self._comp_target_entry.get_text().strip(),
         )
@@ -833,7 +828,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
     def _on_pair_wifi_clicked(self, _widget):
         dialog = Gtk.Dialog(
-            title="Pair / Connect Android Wi-Fi",
+            title="Pair / Connect Android ADB Wi-Fi",
             transient_for=self,
             flags=0,
         )

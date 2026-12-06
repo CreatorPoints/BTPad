@@ -19,7 +19,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-dbus python3-gi python3-evdev gir1.2-gtk-3.0 bluez xvfb
+          sudo apt-get install -y python3-dbus python3-gi python3-evdev python3-cryptography gir1.2-gtk-3.0 bluez xvfb
       - name: Run Python unit tests
         run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
 
@@ -39,6 +39,11 @@ jobs:
             yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_DIR}" "platforms;android-34" "build-tools;34.0.0" >/dev/null
           fi
       - name: Build signed companion APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: ./android/build-apk.sh
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -7,7 +7,7 @@ BUILD_TOOLS="${SDK_DIR}/build-tools/34.0.0"
 PLATFORM_JAR="${SDK_DIR}/platforms/android-34/android.jar"
 BUILD_DIR="${ROOT_DIR}/build"
 DIST_DIR="${ROOT_DIR}/dist"
-KEYSTORE="${BUILD_DIR}/debug.keystore"
+KEYSTORE="${BUILD_DIR}/release.keystore"
 APK_OUT="${DIST_DIR}/btplay-companion.apk"
 
 if [[ ! -f "${PLATFORM_JAR}" ]] || [[ ! -x "${BUILD_TOOLS}/aapt2" ]]; then
@@ -16,7 +16,7 @@ if [[ ! -f "${PLATFORM_JAR}" ]] || [[ ! -x "${BUILD_TOOLS}/aapt2" ]]; then
 fi
 
 rm -rf "${BUILD_DIR}"
-mkdir -p "${BUILD_DIR}/gen" "${BUILD_DIR}/obj" "${BUILD_DIR}/res_compiled" "${BUILD_DIR}/dex" "${DIST_DIR}"
+mkdir -p "${BUILD_DIR}/gen" "${BUILD_DIR}/obj" "${BUILD_DIR}/dex" "${DIST_DIR}"
 
 "${BUILD_TOOLS}/aapt2" compile --dir "${ROOT_DIR}/res" -o "${BUILD_DIR}/res.zip"
 
@@ -39,23 +39,31 @@ cp "${BUILD_DIR}/base.apk" "${BUILD_DIR}/unaligned.apk"
 
 "${BUILD_TOOLS}/zipalign" -f 4 "${BUILD_DIR}/unaligned.apk" "${BUILD_DIR}/aligned.apk"
 
-keytool -genkeypair -noprompt \
-    -keystore "${KEYSTORE}" \
-    -storepass btplaydebug \
-    -keypass btplaydebug \
-    -alias btplay \
-    -keyalg RSA \
-    -keysize 2048 \
-    -validity 10000 \
-    -dname "CN=BTPlay Companion,O=BTPlay,C=US" >/dev/null 2>&1
+KS_PASS="${ANDROID_KEYSTORE_PASS:-btplaydebug}"
+KEY_PASS="${ANDROID_KEY_PASS:-btplaydebug}"
+KEY_ALIAS="${ANDROID_KEY_ALIAS:-btplay}"
+
+if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+    echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE}"
+else
+    keytool -genkeypair -noprompt \
+        -keystore "${KEYSTORE}" \
+        -storepass "${KS_PASS}" \
+        -keypass "${KEY_PASS}" \
+        -alias "${KEY_ALIAS}" \
+        -keyalg RSA \
+        -keysize 2048 \
+        -validity 10000 \
+        -dname "CN=BTPlay Companion,O=BTPlay,C=US" >/dev/null 2>&1
+fi
 
 "${BUILD_TOOLS}/apksigner" sign \
     --ks "${KEYSTORE}" \
-    --ks-pass pass:btplaydebug \
-    --key-pass pass:btplaydebug \
-    --ks-key-alias btplay \
+    --ks-pass "pass:${KS_PASS}" \
+    --key-pass "pass:${KEY_PASS}" \
+    --ks-key-alias "${KEY_ALIAS}" \
     --out "${APK_OUT}" \
     "${BUILD_DIR}/aligned.apk"
 
-rm -f "${APK_OUT}.idsig"
+rm -f "${APK_OUT}.idsig" "${KEYSTORE}"
 echo "Built signed APK: ${APK_OUT}"
