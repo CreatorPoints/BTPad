@@ -20,7 +20,7 @@ Only the selected external keyboard and mouse are grabbed while connected; your 
 Installs required system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`) and installs `btplay` to `/usr/local/bin/btplay`:
 
 ```bash
-git clone https://github.com/CreatorPoints/BTPad.git BTPlay
+git clone https://github.com/CreatorPoints/BTPlay.git
 cd BTPlay
 ./install.sh
 ```
