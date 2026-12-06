@@ -1,24 +1,52 @@
+<div align="center">
+
+<img src="assets/btplay.svg" alt="BTPlay Logo" width="84" height="84" />
+
 # BTPlay
 
-Turn your Linux external USB keyboard (and mouse) into a Classic Bluetooth HID Gamepad or Keyboard+Mouse (`0x1124`) for Android, PC, or any Bluetooth HID host — with a native Linux desktop app, CLI, and optional low-latency **USB display & audio mirroring** (keeping the phone's screen off).
+**Play native mobile games on your Linux screen with real keyboard, mouse, or gamepad controls — zero Android emulator bloat.**
 
-Only the selected external keyboard and mouse are grabbed while connected; your built-in laptop keyboard and touchpad remain free to use normally (e.g., `Ctrl+C` or clicking **Stop**).
+[![Linux](https://img.shields.io/badge/Platform-Linux-2f6feb?style=flat-square)](#installation)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](#installation)
+[![Bluetooth HID](https://img.shields.io/badge/Bluetooth-HID%200x1124-0082fc?style=flat-square)](#how-it-works)
+[![USB Mirror](https://img.shields.io/badge/Display%20%26%20Audio-scrcpy%20USB-2ea44f?style=flat-square)](#usb-display--audio-mirroring)
+
+[Desktop App](#desktop-app) • [Quick Start](#quick-start) • [Presets & Controls](#built-in-presets) • [CLI Reference](#cli-reference)
+
+</div>
+
+---
+
+**BTPlay** turns your Linux external USB keyboard (and mouse) into a Classic Bluetooth HID **Gamepad** or **Keyboard + Mouse** (`0x1124`) for Android, PC, or any Bluetooth HID host. Pair it with optional USB display & stereo audio mirroring (`scrcpy`) and your phone runs natively at full speed with its **physical screen turned off**.
+
+Only your selected external keyboard and mouse are grabbed while connected—your built-in laptop keyboard and touchpad stay free to use normally.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    KBD["External USB Keyboard & Mouse"] -->|"evdev grab"| BTPLAY["BTPlay (BlueZ HID + GTK 3 / CLI)"]
+    BTPLAY -->|"Bluetooth Classic PSM 17 & 19"| PHONE["Android Phone (Physical Screen Off)"]
+    PHONE -->|"USB ADB Video + Stereo Audio"| SCRCPY["scrcpy Display Window"]
+    LAPTOP["Built-in Laptop Keyboard & Touchpad"] -.->|"Untouched"| USER["Normal Desktop Control"]
+```
 
 ## Features
 
-- **Native Desktop App (`btplay gui`)**: Clean GTK 3 control panel with preset switcher, device selectors, USB display/audio toggles, BlueZ status toggle, graphical `pkexec` authentication, and an embedded terminal log view.
-- **Gamepad & Native KBM Modes**: Emulate a Classic Bluetooth HID Gamepad (`default`, `efootball`) or a native Bluetooth HID Keyboard + Mouse (`kbm`, `minecraft`).
-- **USB Display + Audio Mirroring (`--display` / `btplay display`)**: Mirror your Android screen and stereo audio to your laptop over USB via `scrcpy` with the phone's physical screen turned off (`--turn-screen-off`).
-- **Smart Device Isolation**: Auto-detects external USB keyboards and mice while keeping built-in laptop keyboards and touchpads ungrabbed.
-- **Preset & Profile Management**: Built-in presets plus exportable/importable custom JSON profiles stored privately in `~/.config/btplay/` (`0700`/`0600`).
-- **Automatic BlueZ Management**: Configures BlueZ `--noplugin=input` cleanly via systemd drop-in and restores default laptop Bluetooth with one click or command.
-- **Zero Bloat**: Pure Python standard library plus native Linux system packages (`python3-dbus`, `python3-gi`, `python3-evdev`, `bluez`).
+| Feature | What It Gives You |
+| :--- | :--- |
+| **Native Desktop App (`btplay gui`)** | Clean GTK 3 control panel with preset switcher, device pickers, USB display/audio toggles, BlueZ toggle, `pkexec` auth, and live terminal logs. |
+| **Gamepad & Native KBM Modes** | Emulate a Classic Bluetooth HID Gamepad (`default`, `efootball`) or a native Keyboard + Mouse (`kbm`, `minecraft`). |
+| **USB Display & Audio (`--display`)** | Stream low-latency video and stereo audio over USB via `scrcpy` with `--turn-screen-off` and `--stay-awake`. |
+| **Smart Device Isolation** | Auto-detects external USB keyboards/mice and excludes built-in laptop keyboards and touchpads (`ELAN`, `Synaptics`, I2C). |
+| **Zero-Bloat Stack** | Pure Python stdlib + native Linux system packages (`python3-dbus`, `python3-gi`, `python3-evdev`, `bluez`). |
+| **Private Config & Profiles** | Custom JSON profiles and settings stored per-user in `~/.config/btplay/` (`0700` dir, `0600` files). |
 
 ## Installation
 
-### Recommended (Installer Script)
+### Recommended (One-Step Installer)
 
-Installs required system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`), installs SHA-256 verified `scrcpy` `v5.0.1` (`x86_64`), and installs `btplay` + the **BTPlay** desktop launcher:
+Installs system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`), installs SHA-256 verified `scrcpy` `v5.0.1` (`x86_64`) for USB display + audio, and adds the `btplay` command + **BTPlay** desktop app launcher:
 
 ```bash
 git clone https://github.com/CreatorPoints/BTPlay.git
@@ -26,10 +54,11 @@ cd BTPlay
 ./install.sh
 ```
 
-Installer options:
-- `./install.sh --dev` — link `/usr/local/bin/btplay` directly to this repository
-- `./install.sh --no-scrcpy` — skip installing `scrcpy`
-- `./install.sh --uninstall` — remove `/usr/local/bin/btplay`, desktop entry, icon, and installed libraries
+| Flag | Purpose |
+| :--- | :--- |
+| `./install.sh --dev` | Link `/usr/local/bin/btplay` directly to this repository |
+| `./install.sh --no-scrcpy` | Skip installing/upgrading `scrcpy` |
+| `./install.sh --uninstall` | Remove `/usr/local/bin/btplay`, desktop entry, icon, and installed libraries |
 
 ### Alternative (`pipx` or Direct Module)
 
@@ -48,46 +77,56 @@ python3 -m btplay --help
 
 ### Desktop App
 
-Open **BTPlay** from your Applications menu, or run:
+Open **BTPlay** from your Ubuntu/Linux Applications menu, or launch from terminal:
 
 ```bash
 btplay gui
 ```
 
-1. Pick a preset (`Default Gamepad`, `Default Keyboard & Mouse`, `eFootball Gamepad`, or `Minecraft Keyboard & Mouse`).
-2. Tweak your keyboard, mouse, exclusive grab, and USB Display & Audio (`scrcpy`) options.
-3. Click **Start** (enter your password in the PolicyKit prompt).
-4. Pair/connect from your phone's Bluetooth settings to **`Default BTPlay`**, **`KBM BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`** (`<Preset> BTPlay`).
+1. Choose a preset (`Default Gamepad`, `Default Keyboard & Mouse`, `eFootball Gamepad`, or `Minecraft Keyboard & Mouse`).
+2. Pick your external keyboard, mouse (for `kbm` presets), and **USB Display & Audio** tweaks.
+3. Click **Start** and authorize via the graphical PolicyKit prompt.
+4. On your phone, open **Bluetooth Settings** and connect to **`Default BTPlay`**, **`KBM BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`**.
 
-*(Note: If you previously paired your PC under a different profile—such as switching between Gamepad and Keyboard+Mouse—unpair/forget it on the phone first so the HID descriptor refreshes.)*
+> [!NOTE]
+> If you previously paired your PC under a different profile (such as switching between Gamepad and Keyboard+Mouse, or from a normal laptop pairing), unpair/forget it on the phone first so Android refreshes the HID descriptor.
 
-### CLI
+### CLI Workflow
 
-1. Run the interactive first-time setup wizard:
-   ```bash
-   sudo btplay init
-   ```
+```bash
+sudo btplay init
+sudo btplay start
+```
 
-2. Start the Bluetooth HID server:
-   ```bash
-   sudo btplay start
-   ```
-   Or start with **USB display + audio mirroring** (phone screen off, audio + video on your laptop — requires Android USB Debugging enabled):
-   ```bash
-   sudo btplay start --display
-   sudo btplay start --preset minecraft --display
-   ```
+Or launch any preset directly with USB display + audio mirroring:
+
+```bash
+sudo btplay start --preset minecraft --display
+sudo btplay start --preset efootball --display --fullscreen
+```
+
+### USB Display & Audio Mirroring
+
+To stream video + stereo audio to your laptop while keeping the phone screen off:
+
+1. Plug your Android phone in using a **USB data cable**.
+2. Enable **USB Debugging** on Android (**Settings -> About phone -> tap Build number 7 times -> Developer options -> USB debugging**).
+3. Tap **Allow USB debugging** on your phone when prompted (verify with `adb devices`).
+4. Enable **Mirror Android screen & audio over USB** in `btplay gui`, pass `--display` to `btplay start`, or run standalone `btplay display`.
+
+> [!TIP]
+> You can check system readiness—Python modules, BlueZ `--noplugin=input`, Bluetooth adapter, detected keyboards/mice, and `scrcpy` audio support—anytime with `btplay doctor`.
 
 ## Built-in Presets
 
-| Preset | Bluetooth Name | Mode | Description |
+| Preset | Bluetooth Name | Mode | Best For |
 | :--- | :--- | :--- | :--- |
-| `default` | `Default BTPlay` | `gamepad` | Default Gamepad layout |
-| `kbm` | `KBM BTPlay` | `kbm` | Default Keyboard & Mouse passthrough |
-| `efootball` | `eFootball BTPlay` | `gamepad` | eFootball Mobile layout (`Space` Sprint `R2`, `O` Pause `Start`) |
-| `minecraft` | `Minecraft BTPlay` | `kbm` | Native Bluetooth Keyboard + Mouse passthrough for Minecraft Mobile |
+| `default` | `Default BTPlay` | `gamepad` | Universal Bluetooth gamepad games |
+| `kbm` | `KBM BTPlay` | `kbm` | Universal native Keyboard + Mouse on mobile |
+| `efootball` | `eFootball BTPlay` | `gamepad` | eFootball Mobile (`Space` Sprint `R2`, `O` Pause `Start`) |
+| `minecraft` | `Minecraft BTPlay` | `kbm` | Minecraft Mobile (native KBM passthrough) |
 
-### Gamepad Key Bindings (`default` / `efootball`)
+### Gamepad Controls (`default` / `efootball`)
 
 | Action | `default` Key | `efootball` Key | Gamepad Equivalent |
 | :--- | :--- | :--- | :--- |
@@ -102,29 +141,30 @@ btplay gui
 
 ### Keyboard + Mouse Passthrough (`kbm` / `minecraft`)
 
-- **Keyboard**: Forwards standard keys and modifiers (`WASD`, `Space`, `Shift`, `Ctrl`, `1-9`, `Esc`, `E`, `Q`, `F1-F12`, etc.) using 6-key rollover USB HID reports.
-- **Mouse**: Forwards relative X/Y movement, scroll wheel, and `Left`/`Right`/`Middle`/`Side`/`Extra` mouse buttons from your external USB mouse.
+- **Keyboard**: Forwards keys and modifiers (`WASD`, `Space`, `Shift`, `Ctrl`, `1-9`, `Esc`, `E`, `Q`, `F1-F12`, etc.) using 6-key rollover USB HID reports.
+- **Mouse**: Forwards relative X/Y motion, scroll wheel, and `Left`/`Right`/`Middle`/`Side`/`Extra` mouse buttons from your external USB mouse.
 
 ## CLI Reference
 
 | Command | Description |
 | :--- | :--- |
-| `btplay gui` | Launch the native GTK 3 BTPlay desktop app |
-| `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse for `kbm`, BlueZ check) |
-| `sudo btplay start [options]` | Start the Bluetooth HID server (optionally with `--display` over USB) |
-| `btplay display [options]` | Mirror Android display and audio over USB with phone screen off |
+| `btplay gui` | Launch the native GTK 3 desktop app |
+| `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse, BlueZ check) |
+| `sudo btplay start [options]` | Start the Bluetooth HID server (and optional `--display` USB mirror) |
+| `btplay display [options]` | Standalone USB screen & audio mirror with phone screen off |
 | `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
 | `btplay presets list` | List built-in presets and custom profiles |
-| `btplay presets show [name]` | Show keybindings or passthrough summary for a preset/profile |
-| `btplay presets use <name>` | Switch default preset/profile (updates `<Preset> BTPlay` name) |
+| `btplay presets show [name]` | Show keybindings or passthrough summary |
+| `btplay presets use <name>` | Set default preset/profile (updates `<Preset> BTPlay` name) |
 | `btplay presets export <name> <file>` | Export a preset/profile to JSON for customization |
 | `btplay presets import <name> <file>` | Import a custom JSON keymap into `~/.config/btplay/profiles/` |
 | `btplay bluez status` | Show BlueZ service and `--noplugin=input` status |
 | `sudo btplay bluez setup` | Enable `--noplugin=input` systemd drop-in |
 | `sudo btplay bluez restore` | Remove drop-in and restore default laptop Bluetooth |
-| `btplay doctor` | Check dependencies, BlueZ status, scrcpy readiness, and run HID self-tests |
+| `btplay doctor` | Run diagnostics and HID self-tests |
 
-### `btplay start` Options
+<details>
+<summary><strong>All <code>btplay start</code> flags</strong></summary>
 
 - `-d, --device <path>` — Specific keyboard `/dev/input/event*` path
 - `-m, --mouse <path>` — Specific mouse `/dev/input/event*` path (for `kbm` presets)
@@ -143,12 +183,33 @@ btplay gui
 - `--bit-rate <rate>` — Set video bit rate (e.g. `16M`)
 - `--serial <id>` — Target a specific ADB USB device serial
 
-## Restoring Default Bluetooth
+</details>
 
-When you finish playing and want BlueZ's default `input` plugin re-enabled (for connecting Bluetooth mice or keyboards to your PC), click **Restore Normal BT** in the desktop app or run:
+## Restoring Default Laptop Bluetooth
+
+When you finish playing and want BlueZ's default `input` plugin re-enabled (for connecting Bluetooth mice, keyboards, or headphones to your laptop), click **Restore Normal BT** in the desktop app or run:
 
 ```bash
 sudo btplay bluez restore
+```
+
+## Project Layout
+
+```text
+btplay/
+├── gui.py             # GTK 3 desktop app (preset switcher, device/display tweaks, live logs)
+├── cli.py             # CLI parser and subcommand dispatch
+├── bt_hid.py          # BlueZ D-Bus Profile/Agent and L2CAP PSM 17/19 HID server
+├── hid_descriptor.py  # Gamepad & Combo Keyboard+Mouse HID descriptors and SDP builder
+├── input_reader.py    # Evdev keyboard/mouse capture and HID report translation
+├── devices.py         # Evdev + sysfs keyboard/mouse discovery (excludes built-in touchpads)
+├── display.py         # USB scrcpy screen/audio mirror with desktop-user privilege drop
+├── presets.py         # Built-in presets (default, kbm, efootball, minecraft)
+├── config.py          # Private per-user config & profile storage (~/.config/btplay)
+├── bluez_setup.py     # Systemd drop-in management for BlueZ --noplugin=input
+├── onboarding.py      # Interactive btplay init setup wizard
+├── doctor.py          # System readiness diagnostics and HID packet self-tests
+└── deps.py            # Native system package check & installer
 ```
 
 ## Development
