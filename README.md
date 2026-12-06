@@ -37,7 +37,8 @@ flowchart LR
 | :--- | :--- |
 | **Native Desktop App (`btplay gui`)** | Clean GTK 3 control panel with preset switcher, device pickers, USB display/audio toggles, BlueZ toggle, `pkexec` auth, and live terminal logs. |
 | **Gamepad & Native KBM Modes** | Emulate a Classic Bluetooth HID Gamepad (`default`, `efootball`) or a native Keyboard + Mouse (`kbm`, `minecraft`). |
-| **USB Display & Audio (`--display`)** | Stream low-latency video and stereo audio over USB via `scrcpy` with `--turn-screen-off` and `--stay-awake`. |
+| **USB Display & Audio (`--display`)** | Stream low-latency video (`--video-buffer=0`) and stereo audio (`--audio-buffer=25` ms) over USB via `scrcpy` with `--turn-screen-off`. |
+| **Gaming Input Pipeline** | Precompiled struct HID packing, `SYN_REPORT` key coalescing, 166 Hz anti-bufferbloat mouse pacing, L2CAP `SO_PRIORITY` + tight `SO_SNDBUF`, and elevated input scheduling. |
 | **Smart Device Isolation** | Auto-detects external USB keyboards/mice and excludes built-in laptop keyboards and touchpads (`ELAN`, `Synaptics`, I2C). |
 | **Zero-Bloat Stack** | Pure Python stdlib + native Linux system packages (`python3-dbus`, `python3-gi`, `python3-evdev`, `bluez`). |
 | **Private Config & Profiles** | Custom JSON profiles and settings stored per-user in `~/.config/btplay/` (`0700` dir, `0600` files). |
@@ -181,6 +182,8 @@ To stream video + stereo audio to your laptop while keeping the phone screen off
 - `--no-audio` — Disable audio forwarding in USB display mirror
 - `--max-fps <N>` — Limit USB display frame rate
 - `--bit-rate <rate>` — Set video bit rate (e.g. `16M`)
+- `--max-size <N>` — Cap max display resolution dimension (e.g. `1280` or `1920`)
+- `--video-codec <codec>` — Select video codec (`h264`, `h265`)
 - `--serial <id>` — Target a specific ADB USB device serial
 
 </details>

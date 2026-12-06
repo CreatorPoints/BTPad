@@ -16,7 +16,7 @@ from btplay.devices import (
     resolve_mouse_device,
     validate_device_path,
 )
-from btplay.input_reader import KbmController
+from btplay.input_reader import KbmController, KeyboardController
 from btplay.onboarding import run_init_wizard
 
 
@@ -163,7 +163,7 @@ class TestDevicesAndOnboarding(unittest.TestCase):
 
         def on_packet(_state, pkt):
             packets.append(pkt)
-            if len(packets) >= 4:
+            if len(packets) >= 3:
                 ctrl.stop()
             return True
 
@@ -171,6 +171,7 @@ class TestDevicesAndOnboarding(unittest.TestCase):
         mouse.signal_ready()
         ctrl.run(on_packet)
 
+        self.assertEqual(len(packets), 3)
         self.assertIn(bytes([0xA1, 0x01, 0x02, 0x00, 0x1A, 0, 0, 0, 0, 0]), packets)
         mouse_packets = [p for p in packets if p[1] == 0x02]
         self.assertEqual(len(mouse_packets), 2)
@@ -178,6 +179,49 @@ class TestDevicesAndOnboarding(unittest.TestCase):
         self.assertEqual(mouse_packets[1], bytes([0xA1, 0x02, 0x01, 23, 0, 0]))
         self.assertTrue(kbd.closed)
         self.assertTrue(mouse.closed)
+
+    def test_gamepad_coalesces_simultaneous_keys_in_single_syn_frame(self):
+        kbd = _FakePipeDevice([
+            _ev(ecodes.EV_KEY, ecodes.KEY_W, 1),
+            _ev(ecodes.EV_KEY, ecodes.KEY_SPACE, 1),
+            _ev(ecodes.EV_SYN, ecodes.SYN_REPORT, 0),
+        ])
+        ctrl = KeyboardController(kbd, {ecodes.KEY_W: "LS_UP", ecodes.KEY_SPACE: "R2"}, grab=False)
+        emitted = []
+
+        def on_state(state, pkt, _actions):
+            emitted.append((state.ly, state.r2_axis, pkt))
+            ctrl.stop()
+
+        kbd.signal_ready()
+        ctrl.run(on_state)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0][0], 0)
+        self.assertEqual(emitted[0][1], 255)
+
+    def test_mouse_motion_coalesces_without_dropping_counts(self):
+        kbd = _FakePipeDevice([])
+        mouse = _FakePipeDevice([
+            _ev(ecodes.EV_REL, ecodes.REL_X, 5),
+            _ev(ecodes.EV_REL, ecodes.REL_Y, -3),
+            _ev(ecodes.EV_SYN, ecodes.SYN_REPORT, 0),
+            _ev(ecodes.EV_REL, ecodes.REL_X, 7),
+            _ev(ecodes.EV_REL, ecodes.REL_Y, -2),
+            _ev(ecodes.EV_SYN, ecodes.SYN_REPORT, 0),
+        ])
+        ctrl = KbmController(kbd, mouse_device=mouse, grab=False, mouse_interval=0.01)
+        mouse_packets = []
+
+        def on_packet(_state, pkt):
+            if pkt[1] == 0x02:
+                mouse_packets.append(pkt)
+                ctrl.stop()
+            return True
+
+        mouse.signal_ready()
+        ctrl.run(on_packet)
+        self.assertEqual(len(mouse_packets), 1)
+        self.assertEqual(mouse_packets[0], bytes([0xA1, 0x02, 0x00, 12, 251, 0]))
 
     def test_init_wizard_saves_minecraft_keyboard_and_mouse(self):
         fake_kbs = [

@@ -71,6 +71,8 @@ def _build_start_command(
     max_fps,
     bit_rate,
     serial,
+    max_size="",
+    video_codec="",
 ):
     cmd = [*_resolve_cli_exec(), "start", "--preset", preset, "--stdin-stop"]
     if kbd_path:
@@ -93,6 +95,10 @@ def _build_start_command(
             cmd.extend(["--max-fps", str(max_fps)])
         if bit_rate:
             cmd.extend(["--bit-rate", str(bit_rate)])
+        if max_size:
+            cmd.extend(["--max-size", str(max_size)])
+        if video_codec:
+            cmd.extend(["--video-codec", str(video_codec)])
         if serial:
             cmd.extend(["--serial", str(serial)])
     return cmd
@@ -272,6 +278,22 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._bitrate_combo.connect("changed", self._on_setting_changed)
         rate_row.pack_start(self._bitrate_combo, True, True, 0)
 
+        tune_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._display_opts_box.pack_start(tune_row, False, False, 0)
+        tune_row.pack_start(Gtk.Label(label="Max Size:", xalign=0), False, False, 0)
+        self._maxsize_combo = Gtk.ComboBoxText()
+        for val in ("Native", "1920", "1280", "1024"):
+            self._maxsize_combo.append(val, val)
+        self._maxsize_combo.connect("changed", self._on_setting_changed)
+        tune_row.pack_start(self._maxsize_combo, True, True, 0)
+
+        tune_row.pack_start(Gtk.Label(label="Codec:", xalign=0), False, False, 0)
+        self._codec_combo = Gtk.ComboBoxText()
+        for val in ("Auto", "h264", "h265"):
+            self._codec_combo.append(val, val)
+        self._codec_combo.connect("changed", self._on_setting_changed)
+        tune_row.pack_start(self._codec_combo, True, True, 0)
+
         serial_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._display_opts_box.pack_start(serial_row, False, False, 0)
         serial_row.pack_start(Gtk.Label(label="ADB Serial:", xalign=0), False, False, 0)
@@ -346,6 +368,12 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             self._bitrate_combo.set_active_id(cfg.get("display_bit_rate") or "Auto")
             if self._bitrate_combo.get_active_id() is None:
                 self._bitrate_combo.set_active_id("Auto")
+            self._maxsize_combo.set_active_id(cfg.get("display_max_size") or "Native")
+            if self._maxsize_combo.get_active_id() is None:
+                self._maxsize_combo.set_active_id("Native")
+            self._codec_combo.set_active_id(cfg.get("display_video_codec") or "Auto")
+            if self._codec_combo.get_active_id() is None:
+                self._codec_combo.set_active_id("Auto")
             self._serial_entry.set_text(cfg.get("display_serial", ""))
             self._sync_mode_sensitivity()
             self._refresh_bluez_status()
@@ -479,6 +507,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         fps_val = self._fps_combo.get_active_id() or "Native"
         bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
+        maxsize_val = self._maxsize_combo.get_active_id() or "Native"
+        codec_val = self._codec_combo.get_active_id() or "Auto"
 
         cfg = load_config()
         cfg.update(
@@ -499,6 +529,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 "display_fullscreen": self._fullscreen_check.get_active(),
                 "display_max_fps": "" if fps_val == "Native" else fps_val,
                 "display_bit_rate": "" if bitrate_val == "Auto" else bitrate_val,
+                "display_max_size": "" if maxsize_val == "Native" else maxsize_val,
+                "display_video_codec": "" if codec_val == "Auto" else codec_val,
                 "display_serial": self._serial_entry.get_text().strip(),
             }
         )
@@ -575,6 +607,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         mouse_path = (self._mouse_combo.get_active_id() or "") if mode == "kbm" else ""
         fps_val = self._fps_combo.get_active_id() or "Native"
         bitrate_val = self._bitrate_combo.get_active_id() or "Auto"
+        maxsize_val = self._maxsize_combo.get_active_id() or "Native"
+        codec_val = self._codec_combo.get_active_id() or "Auto"
 
         inner_cmd = _build_start_command(
             preset=preset_id,
@@ -589,6 +623,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             max_fps="" if fps_val == "Native" else fps_val,
             bit_rate="" if bitrate_val == "Auto" else bitrate_val,
             serial=self._serial_entry.get_text().strip(),
+            max_size="" if maxsize_val == "Native" else maxsize_val,
+            video_codec="" if codec_val == "Auto" else codec_val,
         )
         cmd = _wrap_privileged(inner_cmd)
         self._append_log(f"Launching {bt_name} ({preset_id})...")

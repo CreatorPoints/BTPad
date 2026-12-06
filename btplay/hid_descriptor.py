@@ -5,6 +5,13 @@ REPORT_ID = 0x01
 KBM_KEYBOARD_REPORT_ID = 0x01
 KBM_MOUSE_REPORT_ID = 0x02
 
+_GAMEPAD_PAYLOAD_STRUCT = struct.Struct("<BHBBBBBBB")
+_GAMEPAD_PACKET_STRUCT = struct.Struct("<BBHBBBBBBB")
+_KBM_KBD_PAYLOAD_STRUCT = struct.Struct("<BBBBBBBBB")
+_KBM_KBD_PACKET_STRUCT = struct.Struct("<BBBBBBBBBB")
+_KBM_MOUSE_PAYLOAD_STRUCT = struct.Struct("<BBbbb")
+_KBM_MOUSE_PACKET_STRUCT = struct.Struct("<BBBbbb")
+
 HID_REPORT_DESCRIPTOR = bytes([
     0x05, 0x01,
     0x09, 0x05,
@@ -146,6 +153,8 @@ HAT_TABLE = {
 
 
 class GamepadState:
+    __slots__ = ("buttons", "hat", "lx", "ly", "rx", "ry", "l2_axis", "r2_axis")
+
     def __init__(self):
         self.buttons = 0
         self.hat = 8
@@ -176,8 +185,9 @@ class GamepadState:
         hat_y = 0
 
         for action in active_actions:
-            if action in BUTTON_BITS:
-                self.buttons |= 1 << BUTTON_BITS[action]
+            bit = BUTTON_BITS.get(action)
+            if bit is not None:
+                self.buttons |= 1 << bit
                 if action == "L2":
                     self.l2_axis = 255
                 elif action == "R2":
@@ -214,8 +224,7 @@ class GamepadState:
         self.hat = HAT_TABLE.get((_clamp_dir(hat_x), _clamp_dir(hat_y)), 8)
 
     def to_report_payload(self):
-        return struct.pack(
-            "<BHBBBBBBB",
+        return _GAMEPAD_PAYLOAD_STRUCT.pack(
             REPORT_ID,
             self.buttons,
             self.hat & 0x0F,
@@ -228,10 +237,23 @@ class GamepadState:
         )
 
     def to_interrupt_packet(self):
-        return b"\xA1" + self.to_report_payload()
+        return _GAMEPAD_PACKET_STRUCT.pack(
+            0xA1,
+            REPORT_ID,
+            self.buttons,
+            self.hat & 0x0F,
+            self.lx,
+            self.ly,
+            self.rx,
+            self.ry,
+            self.l2_axis,
+            self.r2_axis,
+        )
 
 
 class KeyboardMouseState:
+    __slots__ = ("modifiers", "keys", "mouse_buttons")
+
     def __init__(self):
         self.modifiers = 0
         self.keys = []
@@ -243,21 +265,38 @@ class KeyboardMouseState:
         self.mouse_buttons = 0
 
     def to_keyboard_payload(self):
-        padded = (self.keys[:6] + [0] * 6)[:6]
-        return struct.pack(
-            "<BBBBBBBBB",
+        k = self.keys
+        n = len(k)
+        return _KBM_KBD_PAYLOAD_STRUCT.pack(
             KBM_KEYBOARD_REPORT_ID,
             self.modifiers & 0xFF,
             0,
-            *padded,
+            k[0] if n > 0 else 0,
+            k[1] if n > 1 else 0,
+            k[2] if n > 2 else 0,
+            k[3] if n > 3 else 0,
+            k[4] if n > 4 else 0,
+            k[5] if n > 5 else 0,
         )
 
     def to_keyboard_packet(self):
-        return b"\xA1" + self.to_keyboard_payload()
+        k = self.keys
+        n = len(k)
+        return _KBM_KBD_PACKET_STRUCT.pack(
+            0xA1,
+            KBM_KEYBOARD_REPORT_ID,
+            self.modifiers & 0xFF,
+            0,
+            k[0] if n > 0 else 0,
+            k[1] if n > 1 else 0,
+            k[2] if n > 2 else 0,
+            k[3] if n > 3 else 0,
+            k[4] if n > 4 else 0,
+            k[5] if n > 5 else 0,
+        )
 
     def to_mouse_payload(self, dx=0, dy=0, wheel=0):
-        return struct.pack(
-            "<BBbbb",
+        return _KBM_MOUSE_PAYLOAD_STRUCT.pack(
             KBM_MOUSE_REPORT_ID,
             self.mouse_buttons & 0x1F,
             _clamp_s8(dx),
@@ -266,7 +305,14 @@ class KeyboardMouseState:
         )
 
     def to_mouse_packet(self, dx=0, dy=0, wheel=0):
-        return b"\xA1" + self.to_mouse_payload(dx=dx, dy=dy, wheel=wheel)
+        return _KBM_MOUSE_PACKET_STRUCT.pack(
+            0xA1,
+            KBM_MOUSE_REPORT_ID,
+            self.mouse_buttons & 0x1F,
+            _clamp_s8(dx),
+            _clamp_s8(dy),
+            _clamp_s8(wheel),
+        )
 
 
 def _clamp_s8(val):

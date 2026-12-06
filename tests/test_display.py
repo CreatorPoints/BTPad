@@ -21,6 +21,10 @@ class TestDisplayMirror(unittest.TestCase):
                 "BTPlay Display",
                 "--turn-screen-off",
                 "--no-control",
+                "--video-buffer",
+                "0",
+                "--audio-buffer",
+                "25",
             ],
         )
 
@@ -34,6 +38,8 @@ class TestDisplayMirror(unittest.TestCase):
             max_fps=60,
             bit_rate="16M",
             serial="R58R12345AB",
+            max_size=1280,
+            video_codec="h264",
         )
         self.assertEqual(
             custom_cmd,
@@ -45,21 +51,31 @@ class TestDisplayMirror(unittest.TestCase):
                 "-s",
                 "R58R12345AB",
                 "--fullscreen",
+                "--max-size",
+                "1280",
                 "--max-fps",
                 "60",
                 "--video-bit-rate",
                 "16M",
+                "--video-codec",
+                "h264",
+                "--video-buffer",
+                "0",
                 "--no-audio",
             ],
         )
 
-    def test_rejects_invalid_serial_and_bitrate(self):
+    def test_rejects_invalid_serial_bitrate_codec_and_size(self):
         with self.assertRaises(ValueError):
             display.build_scrcpy_command("/usr/local/bin/scrcpy", serial="bad;serial")
         with self.assertRaises(ValueError):
             display.build_scrcpy_command("/usr/local/bin/scrcpy", bit_rate="16M;rm")
         with self.assertRaises(ValueError):
             display.build_scrcpy_command("/usr/local/bin/scrcpy", max_fps=0)
+        with self.assertRaises(ValueError):
+            display.build_scrcpy_command("/usr/local/bin/scrcpy", max_size=0)
+        with self.assertRaises(ValueError):
+            display.build_scrcpy_command("/usr/local/bin/scrcpy", video_codec="invalid")
 
     def test_check_adb_usb_device_states(self):
         with patch("btplay.display.find_adb_binary", return_value="/usr/bin/adb"):
@@ -84,7 +100,7 @@ class TestDisplayMirror(unittest.TestCase):
             instance = mock_cls.return_value
             instance.wait.return_value = 0
             with redirect_stdout(io.StringIO()):
-                code = main(["display", "--fullscreen", "--max-fps", "60"])
+                code = main(["display", "--fullscreen", "--max-fps", "60", "--max-size", "1280", "--video-codec", "h264"])
             self.assertEqual(code, 0)
             mock_cls.assert_called_once_with(
                 screen_off=True,
@@ -94,6 +110,8 @@ class TestDisplayMirror(unittest.TestCase):
                 max_fps=60,
                 bit_rate=None,
                 serial=None,
+                max_size=1280,
+                video_codec="h264",
                 on_log=print,
             )
             instance.start.assert_called_once()

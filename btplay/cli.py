@@ -1,4 +1,5 @@
 import argparse
+import gc
 import json
 import os
 import resource
@@ -95,6 +96,11 @@ def _cmd_start(args):
     if os.geteuid() != 0:
         print("Root privileges required. Run with: sudo btplay start", file=sys.stderr)
         return 1
+
+    try:
+        os.nice(-10)
+    except OSError:
+        pass
 
     if not config_exists() and not args.device and not args.keymap and not args.preset and sys.stdin.isatty():
         run_init_wizard(configure_bluez=False, install_missing_deps=False, auto_start=True)
@@ -202,6 +208,8 @@ def _cmd_start(args):
             max_fps=args.max_fps,
             bit_rate=args.bit_rate,
             serial=args.serial,
+            max_size=args.max_size,
+            video_codec=args.video_codec,
             on_log=print,
         )
 
@@ -259,9 +267,11 @@ def _cmd_start(args):
                     active_controller["ref"] = controller
 
                 def on_kbm_packet(state, packet):
-                    latest_payload["kbd"] = state.to_keyboard_payload()
+                    if packet[1] == 0x01:
+                        latest_payload["kbd"] = state.to_keyboard_payload()
                     return server.send_report(packet)
 
+                gc.collect()
                 try:
                     controller.run(on_kbm_packet)
                 finally:
@@ -279,6 +289,7 @@ def _cmd_start(args):
                     if not server.send_report(packet):
                         controller.stop()
 
+                gc.collect()
                 try:
                     controller.run(on_state_change)
                 finally:
@@ -444,6 +455,8 @@ def _cmd_display(args):
         max_fps=args.max_fps,
         bit_rate=args.bit_rate,
         serial=args.serial,
+        max_size=args.max_size,
+        video_codec=args.video_codec,
         on_log=print,
     )
     mirror.start()
@@ -477,6 +490,8 @@ def build_parser():
     start_p.add_argument("--no-audio", action="store_true", help="Disable audio forwarding in USB display mirror")
     start_p.add_argument("--max-fps", type=int, default=None, help="Limit USB display mirror frame rate")
     start_p.add_argument("--bit-rate", default=None, help="Video bit rate for USB display mirror (e.g. 16M)")
+    start_p.add_argument("--max-size", type=int, default=None, help="Cap USB display max resolution dimension (e.g. 1280 or 1920)")
+    start_p.add_argument("--video-codec", default=None, help="Video codec for USB display (h264, h265)")
     start_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
     start_p.add_argument("--stdin-stop", action="store_true", help=argparse.SUPPRESS)
 
@@ -487,6 +502,8 @@ def build_parser():
     disp_p.add_argument("--control", action="store_true", help="Allow direct scrcpy window mouse/keyboard control")
     disp_p.add_argument("--max-fps", type=int, default=None, help="Limit display frame rate")
     disp_p.add_argument("--bit-rate", default=None, help="Video bit rate (e.g. 16M)")
+    disp_p.add_argument("--max-size", type=int, default=None, help="Cap max resolution dimension (e.g. 1280 or 1920)")
+    disp_p.add_argument("--video-codec", default=None, help="Video codec (h264, h265)")
     disp_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
 
     init_p = subparsers.add_parser("init", help="Run interactive first-time setup wizard")

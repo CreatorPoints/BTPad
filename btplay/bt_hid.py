@@ -324,6 +324,7 @@ class BluetoothGamepadServer:
                         self.on_log(f"Interrupt channel connected: {peer}")
 
                 if pending_ctrl is not None and pending_intr is not None:
+                    _tune_hid_socket(pending_intr)
                     with self._client_lock:
                         self._client_ctrl = pending_ctrl
                         self._client_intr = pending_intr
@@ -496,6 +497,17 @@ class BluetoothGamepadServer:
                 self._mainloop.quit()
             except Exception:
                 pass
+
+
+def _tune_hid_socket(sock):
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_PRIORITY, 6)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    except OSError:
+        pass
 
 
 def _safe_close(sock):

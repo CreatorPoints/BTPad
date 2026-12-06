@@ -6,6 +6,7 @@ from btplay.config import resolve_desktop_user
 
 VERSION_RE = re.compile(r"scrcpy\s+(\d+)\.(\d+)")
 SERIAL_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,64}$")
+VALID_VIDEO_CODECS = ("h264", "h265", "av1", "vp8", "vp9")
 
 
 def find_scrcpy_binary():
@@ -137,6 +138,9 @@ def build_scrcpy_command(
     max_fps=None,
     bit_rate=None,
     serial=None,
+    max_size=None,
+    video_codec=None,
+    audio_buffer=25,
 ):
     cmd = [scrcpy_bin, "--stay-awake", "--window-title", "BTPlay Display"]
     if serial:
@@ -149,6 +153,10 @@ def build_scrcpy_command(
         cmd.append("--fullscreen")
     if not control:
         cmd.append("--no-control")
+    if max_size is not None:
+        if int(max_size) <= 0:
+            raise ValueError("max-size must be positive")
+        cmd.extend(["--max-size", str(int(max_size))])
     if max_fps is not None:
         if int(max_fps) <= 0:
             raise ValueError("max-fps must be positive")
@@ -158,8 +166,20 @@ def build_scrcpy_command(
             raise ValueError("Invalid bit-rate format (e.g. 8M or 16M)")
         flag = "--video-bit-rate" if (version and version >= (2, 0)) else "--bit-rate"
         cmd.extend([flag, str(bit_rate)])
-    if version and version >= (2, 0) and not audio:
-        cmd.append("--no-audio")
+    if video_codec:
+        codec = str(video_codec).lower()
+        if codec not in VALID_VIDEO_CODECS:
+            raise ValueError(f"Unsupported video codec '{video_codec}'")
+        if version and version >= (2, 0):
+            cmd.extend(["--video-codec", codec])
+    if version and version >= (2, 0):
+        cmd.extend(["--video-buffer", "0"])
+        if audio:
+            if int(audio_buffer) < 5:
+                raise ValueError("audio-buffer must be at least 5 ms")
+            cmd.extend(["--audio-buffer", str(int(audio_buffer))])
+        else:
+            cmd.append("--no-audio")
     return cmd
 
 
@@ -173,6 +193,9 @@ class DisplayMirror:
         max_fps=None,
         bit_rate=None,
         serial=None,
+        max_size=None,
+        video_codec=None,
+        audio_buffer=25,
         on_log=None,
     ):
         self.screen_off = screen_off
@@ -182,6 +205,9 @@ class DisplayMirror:
         self.max_fps = max_fps
         self.bit_rate = bit_rate
         self.serial = serial
+        self.max_size = max_size
+        self.video_codec = video_codec
+        self.audio_buffer = audio_buffer
         self.on_log = on_log or print
         self._proc = None
 
@@ -211,6 +237,9 @@ class DisplayMirror:
             max_fps=self.max_fps,
             bit_rate=self.bit_rate,
             serial=self.serial,
+            max_size=self.max_size,
+            video_codec=self.video_codec,
+            audio_buffer=self.audio_buffer,
         )
         spawn_kwargs = _desktop_user_spawn_kwargs()
         audio_label = "on" if (self.audio and (not version or version >= (2, 0))) else "off"

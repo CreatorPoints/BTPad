@@ -20,6 +20,8 @@ class TestGuiHelpers(unittest.TestCase):
                 max_fps="60",
                 bit_rate="16M",
                 serial="XYZ123",
+                max_size="1280",
+                video_codec="h264",
             )
             self.assertEqual(
                 cmd,
@@ -39,6 +41,10 @@ class TestGuiHelpers(unittest.TestCase):
                     "60",
                     "--bit-rate",
                     "16M",
+                    "--max-size",
+                    "1280",
+                    "--video-codec",
+                    "h264",
                     "--serial",
                     "XYZ123",
                 ],

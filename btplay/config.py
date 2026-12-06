@@ -121,6 +121,8 @@ def load_config():
             "display_fullscreen": False,
             "display_max_fps": "",
             "display_bit_rate": "",
+            "display_max_size": "",
+            "display_video_codec": "",
             "display_serial": "",
         }
     with open(path, "r", encoding="utf-8") as handle:
@@ -145,6 +147,8 @@ def load_config():
         "display_fullscreen": bool(data.get("display_fullscreen", False)),
         "display_max_fps": str(data.get("display_max_fps") or ""),
         "display_bit_rate": str(data.get("display_bit_rate") or ""),
+        "display_max_size": str(data.get("display_max_size") or ""),
+        "display_video_codec": str(data.get("display_video_codec") or ""),
         "display_serial": str(data.get("display_serial") or ""),
     }
 
@@ -168,6 +172,8 @@ def save_config(cfg):
         "display_fullscreen": bool(cfg.get("display_fullscreen", False)),
         "display_max_fps": str(cfg.get("display_max_fps") or ""),
         "display_bit_rate": str(cfg.get("display_bit_rate") or ""),
+        "display_max_size": str(cfg.get("display_max_size") or ""),
+        "display_video_codec": str(cfg.get("display_video_codec") or ""),
         "display_serial": str(cfg.get("display_serial") or ""),
     }
     _write_private_json(get_config_path(), payload)

@@ -1,6 +1,7 @@
 import json
 import os
 import selectors
+import time
 from evdev import ecodes
 from btplay.hid_descriptor import BUTTON_BITS, GamepadState, KeyboardMouseState
 
@@ -235,6 +236,22 @@ class KeyboardController(_BaseInputController):
         selector.register(self._stop_read_fd, selectors.EVENT_READ)
 
         last_packet = None
+        code_map = self.code_map
+        pressed = self.pressed_codes
+        state = self.state
+        ev_key = ecodes.EV_KEY
+        ev_syn = ecodes.EV_SYN
+        syn_report = ecodes.SYN_REPORT
+
+        def flush_gamepad():
+            nonlocal last_packet
+            active_actions = [code_map[c] for c in pressed]
+            state.apply_actions(active_actions)
+            packet = state.to_interrupt_packet()
+            if packet != last_packet:
+                last_packet = packet
+                on_state_change(state, packet, active_actions)
+
         try:
             while True:
                 events = selector.select()
@@ -245,38 +262,41 @@ class KeyboardController(_BaseInputController):
                         raw_events = self.device.read()
                     except OSError:
                         return
+                    dirty = False
                     for event in raw_events:
-                        if event.type != ecodes.EV_KEY or event.value not in (0, 1):
-                            continue
-                        if event.code not in self.code_map:
-                            continue
-                        if event.value == 1:
-                            self.pressed_codes.add(event.code)
-                        else:
-                            self.pressed_codes.discard(event.code)
-
-                        active_actions = [
-                            self.code_map[code]
-                            for code in self.pressed_codes
-                            if code in self.code_map
-                        ]
-                        self.state.apply_actions(active_actions)
-                        packet = self.state.to_interrupt_packet()
-                        if packet != last_packet:
-                            last_packet = packet
-                            on_state_change(self.state, packet, active_actions)
+                        etype = event.type
+                        if etype == ev_key:
+                            val = event.value
+                            if val not in (0, 1):
+                                continue
+                            code = event.code
+                            if code not in code_map:
+                                continue
+                            if val == 1:
+                                if code not in pressed:
+                                    pressed.add(code)
+                                    dirty = True
+                            elif code in pressed:
+                                pressed.discard(code)
+                                dirty = True
+                        elif etype == ev_syn and event.code == syn_report and dirty:
+                            flush_gamepad()
+                            dirty = False
+                    if dirty:
+                        flush_gamepad()
         finally:
             selector.close()
-            self.state.reset()
-            self.pressed_codes.clear()
+            state.reset()
+            pressed.clear()
             self.close()
 
 
 class KbmController(_BaseInputController):
-    def __init__(self, keyboard_device, mouse_device=None, grab=True):
+    def __init__(self, keyboard_device, mouse_device=None, grab=True, mouse_interval=0.006):
         super().__init__([keyboard_device, mouse_device], grab=grab)
         self.keyboard_device = keyboard_device
         self.mouse_device = mouse_device
+        self.mouse_interval = mouse_interval
         self.pressed_modifiers = set()
         self.pressed_keys = []
         self.pressed_mouse_buttons = set()
@@ -307,11 +327,61 @@ class KbmController(_BaseInputController):
         pending_dx = 0
         pending_dy = 0
         pending_wheel = 0
-        mouse_dirty = False
+        mouse_buttons_dirty = False
+        last_mouse_send = 0.0
+
+        ev_key = ecodes.EV_KEY
+        ev_rel = ecodes.EV_REL
+        ev_syn = ecodes.EV_SYN
+        syn_report = ecodes.SYN_REPORT
+        rel_x = ecodes.REL_X
+        rel_y = ecodes.REL_Y
+        rel_wheel = ecodes.REL_WHEEL
+        state = self.state
+        mod_map = EVDEV_TO_HID_MODIFIER
+        key_map = EVDEV_TO_HID_KEY
+        btn_map = MOUSE_BUTTON_BITS
+        interval = self.mouse_interval
+
+        def flush_keyboard():
+            nonlocal last_kbd_packet
+            self._update_keyboard_state()
+            pkt = state.to_keyboard_packet()
+            if pkt != last_kbd_packet:
+                last_kbd_packet = pkt
+                return on_packet(state, pkt)
+            return True
+
+        def flush_mouse(now):
+            nonlocal pending_dx, pending_dy, pending_wheel, mouse_buttons_dirty, last_mouse_send
+            while pending_dx != 0 or pending_dy != 0 or pending_wheel != 0 or mouse_buttons_dirty:
+                step_x = 127 if pending_dx > 127 else (-127 if pending_dx < -127 else pending_dx)
+                step_y = 127 if pending_dy > 127 else (-127 if pending_dy < -127 else pending_dy)
+                step_w = 127 if pending_wheel > 127 else (-127 if pending_wheel < -127 else pending_wheel)
+                pkt = state.to_mouse_packet(dx=step_x, dy=step_y, wheel=step_w)
+                if not on_packet(state, pkt):
+                    return False
+                pending_dx -= step_x
+                pending_dy -= step_y
+                pending_wheel -= step_w
+                mouse_buttons_dirty = False
+            last_mouse_send = now
+            return True
 
         try:
             while True:
-                events = selector.select()
+                timeout = None
+                if pending_dx != 0 or pending_dy != 0 or pending_wheel != 0:
+                    elapsed = time.monotonic() - last_mouse_send
+                    remaining = interval - elapsed
+                    timeout = 0.0 if remaining <= 0.0 else remaining
+
+                events = selector.select(timeout=timeout)
+                if not events:
+                    if not flush_mouse(time.monotonic()):
+                        return
+                    continue
+
                 for key, _ in events:
                     if key.data == "stop":
                         return
@@ -320,65 +390,72 @@ class KbmController(_BaseInputController):
                             raw_events = self.keyboard_device.read()
                         except OSError:
                             return
+                        kbd_dirty = False
                         for event in raw_events:
-                            if event.type != ecodes.EV_KEY or event.value not in (0, 1):
-                                continue
-                            if event.code in EVDEV_TO_HID_MODIFIER:
-                                if event.value == 1:
-                                    self.pressed_modifiers.add(event.code)
-                                else:
-                                    self.pressed_modifiers.discard(event.code)
-                            elif event.code in EVDEV_TO_HID_KEY:
-                                if event.value == 1:
-                                    if event.code not in self.pressed_keys:
-                                        self.pressed_keys.append(event.code)
-                                elif event.code in self.pressed_keys:
-                                    self.pressed_keys.remove(event.code)
-                            else:
-                                continue
-
-                            self._update_keyboard_state()
-                            pkt = self.state.to_keyboard_packet()
-                            if pkt != last_kbd_packet:
-                                last_kbd_packet = pkt
-                                if not on_packet(self.state, pkt):
+                            etype = event.type
+                            if etype == ev_key:
+                                val = event.value
+                                if val not in (0, 1):
+                                    continue
+                                code = event.code
+                                if code in mod_map:
+                                    if val == 1:
+                                        if code not in self.pressed_modifiers:
+                                            self.pressed_modifiers.add(code)
+                                            kbd_dirty = True
+                                    elif code in self.pressed_modifiers:
+                                        self.pressed_modifiers.discard(code)
+                                        kbd_dirty = True
+                                elif code in key_map:
+                                    if val == 1:
+                                        if code not in self.pressed_keys:
+                                            self.pressed_keys.append(code)
+                                            kbd_dirty = True
+                                    elif code in self.pressed_keys:
+                                        self.pressed_keys.remove(code)
+                                        kbd_dirty = True
+                            elif etype == ev_syn and event.code == syn_report and kbd_dirty:
+                                if not flush_keyboard():
                                     return
+                                kbd_dirty = False
+                        if kbd_dirty:
+                            if not flush_keyboard():
+                                return
                     elif key.data == "mouse":
                         try:
                             raw_events = self.mouse_device.read()
                         except OSError:
                             return
                         for event in raw_events:
-                            if event.type == ecodes.EV_REL:
-                                if event.code == ecodes.REL_X:
+                            etype = event.type
+                            if etype == ev_rel:
+                                code = event.code
+                                if code == rel_x:
                                     pending_dx += event.value
-                                elif event.code == ecodes.REL_Y:
+                                elif code == rel_y:
                                     pending_dy += event.value
-                                elif event.code == ecodes.REL_WHEEL:
+                                elif code == rel_wheel:
                                     pending_wheel += event.value
-                            elif event.type == ecodes.EV_KEY and event.value in (0, 1):
-                                if event.code in MOUSE_BUTTON_BITS:
+                            elif etype == ev_key and event.value in (0, 1):
+                                code = event.code
+                                if code in btn_map:
                                     if event.value == 1:
-                                        self.pressed_mouse_buttons.add(event.code)
+                                        self.pressed_mouse_buttons.add(code)
                                     else:
-                                        self.pressed_mouse_buttons.discard(event.code)
+                                        self.pressed_mouse_buttons.discard(code)
                                     self._update_mouse_buttons()
-                                    mouse_dirty = True
-                            elif event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
-                                while pending_dx != 0 or pending_dy != 0 or pending_wheel != 0 or mouse_dirty:
-                                    step_x = max(-127, min(127, pending_dx))
-                                    step_y = max(-127, min(127, pending_dy))
-                                    step_w = max(-127, min(127, pending_wheel))
-                                    pkt = self.state.to_mouse_packet(dx=step_x, dy=step_y, wheel=step_w)
-                                    if not on_packet(self.state, pkt):
-                                        return
-                                    pending_dx -= step_x
-                                    pending_dy -= step_y
-                                    pending_wheel -= step_w
-                                    mouse_dirty = False
+                                    mouse_buttons_dirty = True
+                        if mouse_buttons_dirty:
+                            if not flush_mouse(time.monotonic()):
+                                return
+                        elif pending_dx != 0 or pending_dy != 0 or pending_wheel != 0:
+                            now = time.monotonic()
+                            if now - last_mouse_send >= interval:
+                                if not flush_mouse(now):
+                                    return
         finally:
             selector.close()
-            self.state.reset()
+            state.reset()
             self.pressed_modifiers.clear()
             self.pressed_keys.clear()
             self.pressed_mouse_buttons.clear()
