@@ -17,7 +17,13 @@ from btplay.config import (
     save_config,
 )
 from btplay.devices import discover_keyboards, discover_mice
-from btplay.display import find_scrcpy_binary, get_scrcpy_version
+from btplay.display import (
+    connect_wifi_device,
+    detect_wifi_band,
+    find_scrcpy_binary,
+    get_scrcpy_version,
+    pair_wifi_device,
+)
 from btplay.presets import PRESETS, default_bt_name, list_presets
 
 CSS_BYTES = b"""
@@ -73,6 +79,8 @@ def _build_start_command(
     serial,
     max_size="",
     video_codec="",
+    wifi_target="",
+    tuning="auto",
 ):
     cmd = [*_resolve_cli_exec(), "start", "--preset", preset, "--stdin-stop"]
     if kbd_path:
@@ -99,6 +107,10 @@ def _build_start_command(
             cmd.extend(["--max-size", str(max_size)])
         if video_codec:
             cmd.extend(["--video-codec", str(video_codec)])
+        if wifi_target:
+            cmd.extend(["--wifi", str(wifi_target)])
+        if tuning and tuning != "auto":
+            cmd.extend(["--tuning", str(tuning)])
         if serial:
             cmd.extend(["--serial", str(serial)])
     return cmd
@@ -237,13 +249,13 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._auto_bluez_check.connect("toggled", self._on_setting_changed)
         input_box.pack_start(self._auto_bluez_check, False, False, 0)
 
-        display_frame = Gtk.Frame(label=" USB Display & Audio (scrcpy) ")
+        display_frame = Gtk.Frame(label=" Display & Audio Mirror (USB / Wi-Fi) ")
         columns.pack_start(display_frame, True, True, 0)
         display_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         display_box.set_border_width(10)
         display_frame.add(display_box)
 
-        self._display_check = Gtk.CheckButton(label="Mirror Android screen & audio over USB")
+        self._display_check = Gtk.CheckButton(label="Mirror phone screen & audio (Auto USB -> Wi-Fi)")
         self._display_check.connect("toggled", self._on_display_toggled)
         display_box.pack_start(self._display_check, False, False, 0)
 
@@ -294,11 +306,33 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._codec_combo.connect("changed", self._on_setting_changed)
         tune_row.pack_start(self._codec_combo, True, True, 0)
 
+        profile_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._display_opts_box.pack_start(profile_row, False, False, 0)
+        profile_row.pack_start(Gtk.Label(label="Quality Profile:", xalign=0), False, False, 0)
+        self._tuning_combo = Gtk.ComboBoxText()
+        self._tuning_combo.append("auto", "Auto (USB / Wi-Fi Band)")
+        self._tuning_combo.append("usb", "USB Ultra (Native, 16M)")
+        self._tuning_combo.append("wifi_5ghz", "Wi-Fi 5 GHz Smooth (1600p, 8M)")
+        self._tuning_combo.append("wifi_24ghz", "Wi-Fi 2.4 GHz Coexist (1024p, 3M H.265)")
+        self._tuning_combo.connect("changed", self._on_setting_changed)
+        profile_row.pack_start(self._tuning_combo, True, True, 0)
+
+        wifi_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._display_opts_box.pack_start(wifi_row, False, False, 0)
+        wifi_row.pack_start(Gtk.Label(label="Wi-Fi IP:", xalign=0), False, False, 0)
+        self._wifi_entry = Gtk.Entry()
+        self._wifi_entry.set_placeholder_text("Auto mDNS or ip:port")
+        self._wifi_entry.connect("changed", self._on_setting_changed)
+        wifi_row.pack_start(self._wifi_entry, True, True, 0)
+        pair_wifi_btn = Gtk.Button(label="Pair Wi-Fi...")
+        pair_wifi_btn.connect("clicked", self._on_pair_wifi_clicked)
+        wifi_row.pack_end(pair_wifi_btn, False, False, 0)
+
         serial_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._display_opts_box.pack_start(serial_row, False, False, 0)
         serial_row.pack_start(Gtk.Label(label="ADB Serial:", xalign=0), False, False, 0)
         self._serial_entry = Gtk.Entry()
-        self._serial_entry.set_placeholder_text("Auto (single USB phone)")
+        self._serial_entry.set_placeholder_text("Auto (USB or Wi-Fi)")
         self._serial_entry.connect("changed", self._on_setting_changed)
         serial_row.pack_start(self._serial_entry, True, True, 0)
 
@@ -374,6 +408,10 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             self._codec_combo.set_active_id(cfg.get("display_video_codec") or "Auto")
             if self._codec_combo.get_active_id() is None:
                 self._codec_combo.set_active_id("Auto")
+            self._tuning_combo.set_active_id(cfg.get("display_tuning") or "auto")
+            if self._tuning_combo.get_active_id() is None:
+                self._tuning_combo.set_active_id("auto")
+            self._wifi_entry.set_text(cfg.get("display_wifi_target", ""))
             self._serial_entry.set_text(cfg.get("display_serial", ""))
             self._sync_mode_sensitivity()
             self._refresh_bluez_status()
@@ -482,12 +520,15 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
     def _refresh_scrcpy_status(self):
         scrcpy_bin = find_scrcpy_binary()
+        band = detect_wifi_band()
         if not scrcpy_bin:
-            self._scrcpy_hint_label.set_text("scrcpy not found. Run './install.sh' to enable USB display & audio.")
+            self._scrcpy_hint_label.set_text("scrcpy not found. Run './install.sh' to enable USB/Wi-Fi display & audio.")
             return
         ver = get_scrcpy_version(scrcpy_bin)
         if ver and ver >= (2, 0):
-            self._scrcpy_hint_label.set_text(f"Ready: scrcpy {ver[0]}.{ver[1]} ({scrcpy_bin}) with audio.")
+            self._scrcpy_hint_label.set_text(
+                f"Ready: scrcpy {ver[0]}.{ver[1]} ({scrcpy_bin}) | Laptop Wi-Fi: {band}"
+            )
         elif ver:
             self._scrcpy_hint_label.set_text(
                 f"scrcpy {ver[0]}.{ver[1]} installed (video only). Re-run './install.sh' for audio."
@@ -531,6 +572,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 "display_bit_rate": "" if bitrate_val == "Auto" else bitrate_val,
                 "display_max_size": "" if maxsize_val == "Native" else maxsize_val,
                 "display_video_codec": "" if codec_val == "Auto" else codec_val,
+                "display_tuning": self._tuning_combo.get_active_id() or "auto",
+                "display_wifi_target": self._wifi_entry.get_text().strip(),
                 "display_serial": self._serial_entry.get_text().strip(),
             }
         )
@@ -625,6 +668,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             serial=self._serial_entry.get_text().strip(),
             max_size="" if maxsize_val == "Native" else maxsize_val,
             video_codec="" if codec_val == "Auto" else codec_val,
+            wifi_target=self._wifi_entry.get_text().strip(),
+            tuning=self._tuning_combo.get_active_id() or "auto",
         )
         cmd = _wrap_privileged(inner_cmd)
         self._append_log(f"Launching {bt_name} ({preset_id})...")
@@ -696,6 +741,76 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 if line.strip():
                     GLib.idle_add(self._append_log, line)
             GLib.idle_add(self._refresh_bluez_status)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pair_wifi_clicked(self, _widget):
+        dialog = Gtk.Dialog(
+            title="Pair / Connect Android Wi-Fi",
+            transient_for=self,
+            flags=0,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL,
+            Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OK,
+            Gtk.ResponseType.OK,
+        )
+        dialog.set_default_size(380, 180)
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(12)
+
+        hint = Gtk.Label(
+            label="Android: Developer Options -> Wireless debugging -> Pair device with pairing code.\n"
+            "Leave Pairing Code empty to connect directly to IP:Port.",
+            xalign=0,
+        )
+        hint.set_line_wrap(True)
+        box.pack_start(hint, False, False, 0)
+
+        addr_entry = Gtk.Entry()
+        addr_entry.set_placeholder_text("IP:Port (e.g. 192.168.1.25:37123)")
+        existing = self._wifi_entry.get_text().strip()
+        if existing:
+            addr_entry.set_text(existing)
+        box.pack_start(addr_entry, False, False, 0)
+
+        code_entry = Gtk.Entry()
+        code_entry.set_placeholder_text("6-digit Pairing Code (optional for direct connect)")
+        box.pack_start(code_entry, False, False, 0)
+
+        dialog.show_all()
+        response = dialog.run()
+        addr = addr_entry.get_text().strip()
+        code = code_entry.get_text().strip()
+        dialog.destroy()
+
+        if response != Gtk.ResponseType.OK or not addr:
+            return
+
+        def worker():
+            try:
+                if code:
+                    msg, connected_target = pair_wifi_device(addr, code)
+                    GLib.idle_add(self._append_log, msg)
+                    if connected_target:
+                        GLib.idle_add(self._wifi_entry.set_text, connected_target)
+                        GLib.idle_add(
+                            self._append_log,
+                            f"Connected wirelessly and saved target: {connected_target}",
+                        )
+                    else:
+                        GLib.idle_add(
+                            self._append_log,
+                            "Paired! Now enter the Wireless Debugging IP:Port (or leave blank for Auto mDNS).",
+                        )
+                else:
+                    target, msg = connect_wifi_device(addr)
+                    GLib.idle_add(self._wifi_entry.set_text, target)
+                    GLib.idle_add(self._append_log, f"{msg} (saved {target})")
+            except Exception as exc:
+                GLib.idle_add(self._append_log, f"Wi-Fi setup error: {exc}")
 
         threading.Thread(target=worker, daemon=True).start()
 

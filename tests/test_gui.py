@@ -22,6 +22,8 @@ class TestGuiHelpers(unittest.TestCase):
                 serial="XYZ123",
                 max_size="1280",
                 video_codec="h264",
+                wifi_target="192.168.1.25:5555",
+                tuning="wifi_24ghz",
             )
             self.assertEqual(
                 cmd,
@@ -45,6 +47,10 @@ class TestGuiHelpers(unittest.TestCase):
                     "1280",
                     "--video-codec",
                     "h264",
+                    "--wifi",
+                    "192.168.1.25:5555",
+                    "--tuning",
+                    "wifi_24ghz",
                     "--serial",
                     "XYZ123",
                 ],

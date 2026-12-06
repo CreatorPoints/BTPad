@@ -106,14 +106,21 @@ sudo btplay start --preset minecraft --display
 sudo btplay start --preset efootball --display --fullscreen
 ```
 
-### USB Display & Audio Mirroring
+### USB & Wi-Fi Display + Audio Mirroring
 
-To stream video + stereo audio to your laptop while keeping the phone screen off:
+No free USB port for your phone? **BTPlay** automatically falls back from **USB** to **Wi-Fi Wireless Debugging** and tunes `scrcpy` for your Wi-Fi band:
 
-1. Plug your Android phone in using a **USB data cable**.
-2. Enable **USB Debugging** on Android (**Settings -> About phone -> tap Build number 7 times -> Developer options -> USB debugging**).
-3. Tap **Allow USB debugging** on your phone when prompted (verify with `adb devices`).
-4. Enable **Mirror Android screen & audio over USB** in `btplay gui`, pass `--display` to `btplay start`, or run standalone `btplay display`.
+- **2.4 GHz Wi-Fi (`wifi_24ghz`)**: `1024` max size, `3M` H.265, `30 ms` video buffer, `60 ms` audio buffer (`64K`) — keeps airtime low so 2.4 GHz Bluetooth HID input stays responsive without radio stutter.
+- **5 GHz Wi-Fi (`wifi_5ghz`)**: `1600` max size, `8M` H.264, `15 ms` video buffer, `40 ms` audio buffer (`96K`) — sharp 60 FPS wireless play.
+- **USB (`usb`)**: Native resolution, `16M` H.264, `0 ms` video buffer, `25 ms` audio buffer (`128K`).
+
+#### Cable-Free Wi-Fi Setup (Android 11+)
+
+1. On Android, open **Settings -> Developer options -> Wireless debugging** and tap **Pair device with pairing code**.
+2. In `btplay gui`, click **Pair Wi-Fi...** (or run `btplay wifi pair <ip:pair_port>`) and enter the pairing address + 6-digit code.
+3. Enable **Mirror phone screen & audio (Auto USB -> Wi-Fi)** and click **Start** — BTPlay auto-discovers your paired phone via mDNS (or saved Wi-Fi IP) with zero USB ports used by the phone.
+
+*(Using USB instead? Enable **USB Debugging**, connect a USB data cable, and accept **Allow USB debugging** — or run `btplay wifi tcpip` once while plugged in to switch to Wi-Fi port `5555` and unplug.)*
 
 > [!TIP]
 > You can check system readiness—Python modules, BlueZ `--noplugin=input`, Bluetooth adapter, detected keyboards/mice, and `scrcpy` audio support—anytime with `btplay doctor`.
@@ -152,7 +159,8 @@ To stream video + stereo audio to your laptop while keeping the phone screen off
 | `btplay gui` | Launch the native GTK 3 desktop app |
 | `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse, BlueZ check) |
 | `sudo btplay start [options]` | Start the Bluetooth HID server (and optional `--display` USB mirror) |
-| `btplay display [options]` | Standalone USB screen & audio mirror with phone screen off |
+| `btplay display [options]` | Standalone USB/Wi-Fi screen & audio mirror with phone screen off |
+| `btplay wifi status\|pair\|connect\|tcpip` | Pair or connect Android Wireless Debugging for cable-free display |
 | `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
 | `btplay presets list` | List built-in presets and custom profiles |
 | `btplay presets show [name]` | Show keybindings or passthrough summary |
@@ -182,9 +190,11 @@ To stream video + stereo audio to your laptop while keeping the phone screen off
 - `--no-audio` — Disable audio forwarding in USB display mirror
 - `--max-fps <N>` — Limit USB display frame rate
 - `--bit-rate <rate>` — Set video bit rate (e.g. `16M`)
-- `--max-size <N>` — Cap max display resolution dimension (e.g. `1280` or `1920`)
+- `--max-size <N>` — Cap max display resolution dimension (e.g. `1024`, `1280`, `1920`)
 - `--video-codec <codec>` — Select video codec (`h264`, `h265`)
-- `--serial <id>` — Target a specific ADB USB device serial
+- `--wifi <ip[:port]>` — Android Wi-Fi ADB target for wireless fallback
+- `--tuning <profile>` — Display profile (`auto`, `usb`, `wifi_5ghz`, `wifi_24ghz`)
+- `--serial <id>` — Target a specific ADB device serial
 
 </details>
 

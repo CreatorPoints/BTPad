@@ -5,7 +5,7 @@ import sys
 from btplay.bluez_setup import get_bluez_status
 from btplay.config import config_exists, get_config_path, load_config, resolve_keymap
 from btplay.deps import find_bluetoothd_binary, missing_dependencies
-from btplay.display import find_scrcpy_binary, get_scrcpy_version
+from btplay.display import detect_wifi_band, find_scrcpy_binary, get_scrcpy_version, list_adb_devices
 from btplay.hid_descriptor import (
     HID_REPORT_DESCRIPTOR,
     KBM_HID_REPORT_DESCRIPTOR,
@@ -145,7 +145,13 @@ def run_doctor():
     scrcpy_ver = get_scrcpy_version(scrcpy_bin) if scrcpy_bin else None
     if scrcpy_bin and scrcpy_ver:
         if scrcpy_ver >= (2, 0):
-            print(f"[OK] USB display + audio mirror ready ({scrcpy_bin}, scrcpy {scrcpy_ver[0]}.{scrcpy_ver[1]})")
+            band = detect_wifi_band()
+            adb_auth, _ = list_adb_devices()
+            adb_summary = ", ".join(adb_auth) if adb_auth else "none connected"
+            print(
+                f"[OK] USB/Wi-Fi display + audio mirror ready ({scrcpy_bin}, scrcpy {scrcpy_ver[0]}.{scrcpy_ver[1]}, "
+                f"Wi-Fi {band}, ADB: {adb_summary})"
+            )
         else:
             print(
                 f"[WARN] scrcpy {scrcpy_ver[0]}.{scrcpy_ver[1]} ({scrcpy_bin}) supports video only; "

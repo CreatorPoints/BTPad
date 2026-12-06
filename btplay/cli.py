@@ -1,5 +1,6 @@
 import argparse
 import gc
+import getpass
 import json
 import os
 import resource
@@ -22,7 +23,16 @@ from btplay.config import (
     save_custom_profile,
 )
 from btplay.deps import ensure_dependencies
-from btplay.display import DisplayMirror
+from btplay.display import (
+    DisplayMirror,
+    VALID_TUNING_PROFILES,
+    connect_wifi_device,
+    detect_wifi_band,
+    discover_mdns_targets,
+    enable_wifi_tcpip,
+    list_adb_devices,
+    pair_wifi_device,
+)
 from btplay.doctor import run_doctor
 from btplay.hid_descriptor import GamepadState, KeyboardMouseState
 from btplay.input_reader import parse_keymap_data
@@ -210,6 +220,8 @@ def _cmd_start(args):
             serial=args.serial,
             max_size=args.max_size,
             video_codec=args.video_codec,
+            wifi_target=args.wifi or cfg.get("display_wifi_target") or None,
+            tuning=args.tuning or cfg.get("display_tuning") or "auto",
             on_log=print,
         )
 
@@ -447,6 +459,7 @@ def _cmd_bluez(args):
 
 
 def _cmd_display(args):
+    cfg = load_config()
     mirror = DisplayMirror(
         screen_off=not args.keep_screen_on,
         fullscreen=args.fullscreen,
@@ -457,6 +470,8 @@ def _cmd_display(args):
         serial=args.serial,
         max_size=args.max_size,
         video_codec=args.video_codec,
+        wifi_target=args.wifi or cfg.get("display_wifi_target") or None,
+        tuning=args.tuning or cfg.get("display_tuning") or "auto",
         on_log=print,
     )
     mirror.start()
@@ -464,6 +479,50 @@ def _cmd_display(args):
         return mirror.wait()
     finally:
         mirror.stop()
+
+
+def _cmd_wifi(args):
+    cfg = load_config()
+    if args.wifi_cmd == "status":
+        authorized, unauthorized = list_adb_devices()
+        mdns = discover_mdns_targets()
+        band = detect_wifi_band()
+        print(f"Laptop Wi-Fi band  : {band}")
+        print(f"Saved Wi-Fi target : {cfg.get('display_wifi_target') or '(auto / mDNS)'}")
+        print(f"Authorized ADB     : {', '.join(authorized) if authorized else 'none'}")
+        if unauthorized:
+            print(f"Unauthorized ADB   : {', '.join(unauthorized)}")
+        print(f"mDNS Wireless ADB  : {', '.join(mdns) if mdns else 'none'}")
+        return 0
+
+    if args.wifi_cmd == "pair":
+        code = args.code or getpass.getpass("Enter 6-digit Wireless Debugging pairing code: ")
+        msg, connected_target = pair_wifi_device(args.target, code)
+        print(msg)
+        if connected_target:
+            cfg["display_wifi_target"] = connected_target
+            save_config(cfg)
+            print(f"Connected and saved Wi-Fi target: {connected_target}")
+        else:
+            print("Paired. Run 'btplay wifi connect <ip:port>' with the Wireless Debugging port.")
+        return 0
+
+    if args.wifi_cmd == "connect":
+        target, msg = connect_wifi_device(args.target)
+        cfg["display_wifi_target"] = target
+        save_config(cfg)
+        print(msg)
+        print(f"Saved Wi-Fi target: {target}")
+        return 0
+
+    if args.wifi_cmd == "tcpip":
+        target = enable_wifi_tcpip(port=args.port)
+        cfg["display_wifi_target"] = target
+        save_config(cfg)
+        print(f"Wi-Fi ADB enabled and connected: {target} (you can unplug USB now)")
+        return 0
+
+    return 1
 
 
 def build_parser():
@@ -490,21 +549,36 @@ def build_parser():
     start_p.add_argument("--no-audio", action="store_true", help="Disable audio forwarding in USB display mirror")
     start_p.add_argument("--max-fps", type=int, default=None, help="Limit USB display mirror frame rate")
     start_p.add_argument("--bit-rate", default=None, help="Video bit rate for USB display mirror (e.g. 16M)")
-    start_p.add_argument("--max-size", type=int, default=None, help="Cap USB display max resolution dimension (e.g. 1280 or 1920)")
-    start_p.add_argument("--video-codec", default=None, help="Video codec for USB display (h264, h265)")
-    start_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
+    start_p.add_argument("--max-size", type=int, default=None, help="Cap USB/Wi-Fi display max resolution dimension (e.g. 1024, 1280, 1920)")
+    start_p.add_argument("--video-codec", default=None, help="Video codec for display (h264, h265)")
+    start_p.add_argument("--wifi", default=None, help="Android Wi-Fi ADB target (ip[:port]) for wireless fallback")
+    start_p.add_argument("--tuning", choices=VALID_TUNING_PROFILES, default=None, help="Display quality/latency profile (auto, usb, wifi_5ghz, wifi_24ghz)")
+    start_p.add_argument("--serial", default=None, help="Specific ADB device serial")
     start_p.add_argument("--stdin-stop", action="store_true", help=argparse.SUPPRESS)
 
-    disp_p = subparsers.add_parser("display", help="Mirror Android screen and audio over USB via scrcpy")
+    disp_p = subparsers.add_parser("display", help="Mirror Android screen and audio over USB or Wi-Fi via scrcpy")
     disp_p.add_argument("--keep-screen-on", action="store_true", help="Keep phone screen on instead of turning it off")
     disp_p.add_argument("--fullscreen", action="store_true", help="Start mirror window in fullscreen")
     disp_p.add_argument("--no-audio", action="store_true", help="Disable audio forwarding")
     disp_p.add_argument("--control", action="store_true", help="Allow direct scrcpy window mouse/keyboard control")
     disp_p.add_argument("--max-fps", type=int, default=None, help="Limit display frame rate")
-    disp_p.add_argument("--bit-rate", default=None, help="Video bit rate (e.g. 16M)")
-    disp_p.add_argument("--max-size", type=int, default=None, help="Cap max resolution dimension (e.g. 1280 or 1920)")
+    disp_p.add_argument("--bit-rate", default=None, help="Video bit rate (e.g. 3M, 8M, 16M)")
+    disp_p.add_argument("--max-size", type=int, default=None, help="Cap max resolution dimension (e.g. 1024, 1280, 1920)")
     disp_p.add_argument("--video-codec", default=None, help="Video codec (h264, h265)")
-    disp_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
+    disp_p.add_argument("--wifi", default=None, help="Android Wi-Fi ADB target (ip[:port])")
+    disp_p.add_argument("--tuning", choices=VALID_TUNING_PROFILES, default=None, help="Display quality/latency profile (auto, usb, wifi_5ghz, wifi_24ghz)")
+    disp_p.add_argument("--serial", default=None, help="Specific ADB device serial")
+
+    wifi_p = subparsers.add_parser("wifi", help="Pair or connect Android Wireless Debugging for cable-free display")
+    wifi_sub = wifi_p.add_subparsers(dest="wifi_cmd", required=True)
+    wifi_sub.add_parser("status", help="Show Wi-Fi band, ADB devices, and mDNS targets")
+    pair_p = wifi_sub.add_parser("pair", help="Pair Android 11+ Wireless Debugging (ip:pair_port)")
+    pair_p.add_argument("target", help="Pairing IP:port from Android Wireless Debugging")
+    pair_p.add_argument("code", nargs="?", default=None, help="6-digit pairing code (prompted if omitted)")
+    conn_p = wifi_sub.add_parser("connect", help="Connect to Android Wi-Fi ADB (ip[:port])")
+    conn_p.add_argument("target", help="Phone IP or IP:port (default port 5555)")
+    tcp_p = wifi_sub.add_parser("tcpip", help="Switch a USB-connected phone to Wi-Fi TCP/IP mode")
+    tcp_p.add_argument("--port", type=int, default=5555, help="TCP port to listen on (default 5555)")
 
     init_p = subparsers.add_parser("init", help="Run interactive first-time setup wizard")
     init_p.add_argument("--skip-bluez", action="store_true", help="Skip BlueZ configuration step")
@@ -563,6 +637,8 @@ def main(argv=None):
             return run_doctor()
         if args.command == "display":
             return _cmd_display(args)
+        if args.command == "wifi":
+            return _cmd_wifi(args)
         if args.command == "gui":
             from btplay.gui import launch_gui
 
