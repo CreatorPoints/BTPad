@@ -5,6 +5,7 @@ import sys
 from btplay.bluez_setup import get_bluez_status
 from btplay.config import config_exists, get_config_path, load_config, resolve_keymap
 from btplay.deps import find_bluetoothd_binary, missing_dependencies
+from btplay.display import find_scrcpy_binary, get_scrcpy_version
 from btplay.hid_descriptor import (
     HID_REPORT_DESCRIPTOR,
     KBM_HID_REPORT_DESCRIPTOR,
@@ -139,5 +140,18 @@ def run_doctor():
             print("[WARN] Cannot inspect /dev/input/event* without sudo or 'input' group")
         else:
             print("[WARN] No keyboards or mice detected")
+
+    scrcpy_bin = find_scrcpy_binary()
+    scrcpy_ver = get_scrcpy_version(scrcpy_bin) if scrcpy_bin else None
+    if scrcpy_bin and scrcpy_ver:
+        if scrcpy_ver >= (2, 0):
+            print(f"[OK] USB display + audio mirror ready ({scrcpy_bin}, scrcpy {scrcpy_ver[0]}.{scrcpy_ver[1]})")
+        else:
+            print(
+                f"[WARN] scrcpy {scrcpy_ver[0]}.{scrcpy_ver[1]} ({scrcpy_bin}) supports video only; "
+                "re-run './install.sh' to install scrcpy 5.0.1 for audio"
+            )
+    else:
+        print("[WARN] scrcpy not installed (optional for USB display + audio; run './install.sh')")
 
     return 1 if has_failure else 0

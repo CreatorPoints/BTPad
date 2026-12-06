@@ -1,12 +1,13 @@
 # BTPlay
 
-Turn your Linux external USB keyboard (and mouse) into a Classic Bluetooth HID Gamepad or Keyboard+Mouse (`0x1124`) for Android, PC, or any Bluetooth HID host.
+Turn your Linux external USB keyboard (and mouse) into a Classic Bluetooth HID Gamepad or Keyboard+Mouse (`0x1124`) for Android, PC, or any Bluetooth HID host — with optional low-latency **USB display & audio mirroring** (keeping the phone's screen off).
 
 Only the selected external keyboard and mouse are grabbed while connected; your built-in laptop keyboard and touchpad remain free to use normally (e.g., `Ctrl+C` to stop).
 
 ## Features
 
 - **Gamepad & Native KBM Modes**: Emulate a Classic Bluetooth HID Gamepad (`default`, `efootball`) or a native Bluetooth HID Keyboard + Mouse (`minecraft`).
+- **USB Display + Audio Mirroring (`--display` / `btplay display`)**: Mirror your Android screen and stereo audio to your laptop over USB via `scrcpy` with the phone's physical screen turned off (`--turn-screen-off`).
 - **Smart Device Isolation**: Auto-detects external USB keyboards and mice while keeping built-in laptop keyboards and touchpads ungrabbed.
 - **Guided Setup & Diagnostics**: Interactive `btplay init` onboarding wizard and `btplay doctor` system check.
 - **Preset & Profile Management**: Built-in presets plus exportable/importable custom JSON profiles stored privately in `~/.config/btplay/` (`0700`/`0600`).
@@ -17,7 +18,7 @@ Only the selected external keyboard and mouse are grabbed while connected; your 
 
 ### Recommended (Installer Script)
 
-Installs required system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`) and installs `btplay` to `/usr/local/bin/btplay`:
+Installs required system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`), installs SHA-256 verified `scrcpy` `v5.0.1` (`x86_64`) for USB display + audio mirroring, and installs `btplay` to `/usr/local/bin/btplay`:
 
 ```bash
 git clone https://github.com/CreatorPoints/BTPlay.git
@@ -27,7 +28,8 @@ cd BTPlay
 
 Installer options:
 - `./install.sh --dev` — link `/usr/local/bin/btplay` directly to this repository
-- `./install.sh --uninstall` — remove `/usr/local/bin/btplay` and `/usr/local/lib/btplay`
+- `./install.sh --no-scrcpy` — skip installing `scrcpy`
+- `./install.sh --uninstall` — remove `/usr/local/bin/btplay`, `scrcpy` wrapper, and installed libraries
 
 ### Alternative (`pipx` or Direct Module)
 
@@ -52,11 +54,11 @@ python3 -m btplay --help
    ```bash
    sudo btplay start
    ```
-   Or launch directly with a specific preset:
+   Or start with **USB display + audio mirroring** (phone screen off, audio + video on your laptop — requires Android USB Debugging enabled):
    ```bash
-   sudo btplay start --preset minecraft
+   sudo btplay start --display
+   sudo btplay start --preset minecraft --display
    ```
-   On first run, `btplay` prompts to configure BlueZ (`--noplugin=input` via `/etc/systemd/system/bluetooth.service.d/btplay.conf`) so Linux lets `btplay` handle the Bluetooth HID channels (PSM 17 & 19).
 
 3. On your phone or target device:
    - Open **Bluetooth Settings**, scan, and pair/connect to **`Default BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`** (`<Preset> BTPlay`).
@@ -93,7 +95,8 @@ python3 -m btplay --help
 | Command | Description |
 | :--- | :--- |
 | `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse for `kbm`, BlueZ check) |
-| `sudo btplay start [options]` | Start the Bluetooth HID server |
+| `sudo btplay start [options]` | Start the Bluetooth HID server (optionally with `--display` over USB) |
+| `btplay display [options]` | Mirror Android display and audio over USB with phone screen off |
 | `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
 | `btplay presets list` | List built-in presets and custom profiles |
 | `btplay presets show [name]` | Show keybindings or passthrough summary for a preset/profile |
@@ -103,7 +106,7 @@ python3 -m btplay --help
 | `btplay bluez status` | Show BlueZ service and `--noplugin=input` status |
 | `sudo btplay bluez setup` | Enable `--noplugin=input` systemd drop-in |
 | `sudo btplay bluez restore` | Remove drop-in and restore default laptop Bluetooth |
-| `btplay doctor` | Check dependencies, BlueZ status, adapter readiness, and run HID self-tests |
+| `btplay doctor` | Check dependencies, BlueZ status, scrcpy readiness, and run HID self-tests |
 
 ### `btplay start` Options
 
@@ -116,6 +119,13 @@ python3 -m btplay --help
 - `--no-grab` — Do not exclusively grab input devices
 - `--auto-setup` — Configure BlueZ `--noplugin=input` without prompting
 - `--no-install-deps` — Skip automatic system dependency checks
+- `--display` — Mirror Android screen and audio over USB via `scrcpy`
+- `--keep-screen-on` — Keep the phone screen on when `--display` is active
+- `--fullscreen` — Launch USB display mirror in fullscreen
+- `--no-audio` — Disable audio forwarding in USB display mirror
+- `--max-fps <N>` — Limit USB display frame rate
+- `--bit-rate <rate>` — Set video bit rate (e.g. `16M`)
+- `--serial <id>` — Target a specific ADB USB device serial
 
 ## Restoring Default Bluetooth
 

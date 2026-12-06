@@ -21,6 +21,7 @@ from btplay.config import (
     save_custom_profile,
 )
 from btplay.deps import ensure_dependencies
+from btplay.display import DisplayMirror
 from btplay.doctor import run_doctor
 from btplay.hid_descriptor import GamepadState, KeyboardMouseState
 from btplay.input_reader import parse_keymap_data
@@ -186,6 +187,19 @@ def _cmd_start(args):
         mode=mode,
     )
 
+    mirror = None
+    if args.display:
+        mirror = DisplayMirror(
+            screen_off=not args.keep_screen_on,
+            fullscreen=args.fullscreen,
+            audio=not args.no_audio,
+            control=False,
+            max_fps=args.max_fps,
+            bit_rate=args.bit_rate,
+            serial=args.serial,
+            on_log=print,
+        )
+
     def handle_signal(_signum, _frame):
         stop_requested.set()
         with active_lock:
@@ -193,6 +207,8 @@ def _cmd_start(args):
             if ctrl is not None:
                 ctrl.stop()
         server.stop()
+        if mirror is not None:
+            mirror.stop()
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
@@ -204,6 +220,9 @@ def _cmd_start(args):
         except BluezInputConflictError:
             enable_gamepad_mode()
             server.start()
+
+        if mirror is not None:
+            mirror.start()
 
         while not stop_requested.is_set():
             peer = server.wait_for_connection()
@@ -250,6 +269,8 @@ def _cmd_start(args):
                     latest_payload["gamepad"] = idle_gamepad
                     print("Keyboard released.")
     finally:
+        if mirror is not None:
+            mirror.stop()
         server.stop()
 
     return 0
@@ -396,6 +417,24 @@ def _cmd_bluez(args):
     return 1
 
 
+def _cmd_display(args):
+    mirror = DisplayMirror(
+        screen_off=not args.keep_screen_on,
+        fullscreen=args.fullscreen,
+        audio=not args.no_audio,
+        control=args.control,
+        max_fps=args.max_fps,
+        bit_rate=args.bit_rate,
+        serial=args.serial,
+        on_log=print,
+    )
+    mirror.start()
+    try:
+        return mirror.wait()
+    finally:
+        mirror.stop()
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="btplay",
@@ -414,6 +453,22 @@ def build_parser():
     start_p.add_argument("--no-grab", action="store_true", help="Do not exclusively grab input events")
     start_p.add_argument("--auto-setup", action="store_true", help="Configure BlueZ without prompting")
     start_p.add_argument("--no-install-deps", action="store_true", help="Skip automatic dependency installation")
+    start_p.add_argument("--display", action="store_true", help="Mirror Android screen and audio over USB via scrcpy")
+    start_p.add_argument("--keep-screen-on", action="store_true", help="Keep phone screen on when using --display")
+    start_p.add_argument("--fullscreen", action="store_true", help="Start USB display mirror in fullscreen")
+    start_p.add_argument("--no-audio", action="store_true", help="Disable audio forwarding in USB display mirror")
+    start_p.add_argument("--max-fps", type=int, default=None, help="Limit USB display mirror frame rate")
+    start_p.add_argument("--bit-rate", default=None, help="Video bit rate for USB display mirror (e.g. 16M)")
+    start_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
+
+    disp_p = subparsers.add_parser("display", help="Mirror Android screen and audio over USB via scrcpy")
+    disp_p.add_argument("--keep-screen-on", action="store_true", help="Keep phone screen on instead of turning it off")
+    disp_p.add_argument("--fullscreen", action="store_true", help="Start mirror window in fullscreen")
+    disp_p.add_argument("--no-audio", action="store_true", help="Disable audio forwarding")
+    disp_p.add_argument("--control", action="store_true", help="Allow direct scrcpy window mouse/keyboard control")
+    disp_p.add_argument("--max-fps", type=int, default=None, help="Limit display frame rate")
+    disp_p.add_argument("--bit-rate", default=None, help="Video bit rate (e.g. 16M)")
+    disp_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
 
     init_p = subparsers.add_parser("init", help="Run interactive first-time setup wizard")
     init_p.add_argument("--skip-bluez", action="store_true", help="Skip BlueZ configuration step")
@@ -469,6 +524,8 @@ def main(argv=None):
             return _cmd_bluez(args)
         if args.command == "doctor":
             return run_doctor()
+        if args.command == "display":
+            return _cmd_display(args)
     except KeyboardInterrupt:
         print("\nInterrupted.")
         return 130
