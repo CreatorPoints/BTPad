@@ -2,6 +2,8 @@ import struct
 from xml.sax.saxutils import escape
 
 REPORT_ID = 0x01
+KBM_KEYBOARD_REPORT_ID = 0x01
+KBM_MOUSE_REPORT_ID = 0x02
 
 HID_REPORT_DESCRIPTOR = bytes([
     0x05, 0x01,
@@ -47,6 +49,70 @@ HID_REPORT_DESCRIPTOR = bytes([
     0x75, 0x08,
     0x95, 0x02,
     0x81, 0x02,
+    0xC0,
+])
+
+KBM_HID_REPORT_DESCRIPTOR = bytes([
+    0x05, 0x01,
+    0x09, 0x06,
+    0xA1, 0x01,
+    0x85, 0x01,
+    0x05, 0x07,
+    0x19, 0xE0,
+    0x29, 0xE7,
+    0x15, 0x00,
+    0x25, 0x01,
+    0x75, 0x01,
+    0x95, 0x08,
+    0x81, 0x02,
+    0x95, 0x01,
+    0x75, 0x08,
+    0x81, 0x03,
+    0x95, 0x05,
+    0x75, 0x01,
+    0x05, 0x08,
+    0x19, 0x01,
+    0x29, 0x05,
+    0x91, 0x02,
+    0x95, 0x01,
+    0x75, 0x03,
+    0x91, 0x03,
+    0x95, 0x06,
+    0x75, 0x08,
+    0x15, 0x00,
+    0x26, 0xFF, 0x00,
+    0x05, 0x07,
+    0x19, 0x00,
+    0x29, 0xFF,
+    0x81, 0x00,
+    0xC0,
+    0x05, 0x01,
+    0x09, 0x02,
+    0xA1, 0x01,
+    0x85, 0x02,
+    0x09, 0x01,
+    0xA1, 0x00,
+    0x05, 0x09,
+    0x19, 0x01,
+    0x29, 0x05,
+    0x15, 0x00,
+    0x25, 0x01,
+    0x95, 0x05,
+    0x75, 0x01,
+    0x81, 0x02,
+    0x95, 0x01,
+    0x75, 0x03,
+    0x81, 0x03,
+    0x05, 0x01,
+    0x09, 0x30,
+    0x09, 0x31,
+    0x09, 0x38,
+    0x15, 0x81,
+    0x25, 0x7F,
+    0x75, 0x08,
+    0x95, 0x03,
+    0x81, 0x06,
+    0xC0,
     0xC0,
 ])
 
@@ -165,6 +231,52 @@ class GamepadState:
         return b"\xA1" + self.to_report_payload()
 
 
+class KeyboardMouseState:
+    def __init__(self):
+        self.modifiers = 0
+        self.keys = []
+        self.mouse_buttons = 0
+
+    def reset(self):
+        self.modifiers = 0
+        self.keys = []
+        self.mouse_buttons = 0
+
+    def to_keyboard_payload(self):
+        padded = (self.keys[:6] + [0] * 6)[:6]
+        return struct.pack(
+            "<BBBBBBBBB",
+            KBM_KEYBOARD_REPORT_ID,
+            self.modifiers & 0xFF,
+            0,
+            *padded,
+        )
+
+    def to_keyboard_packet(self):
+        return b"\xA1" + self.to_keyboard_payload()
+
+    def to_mouse_payload(self, dx=0, dy=0, wheel=0):
+        return struct.pack(
+            "<BBbbb",
+            KBM_MOUSE_REPORT_ID,
+            self.mouse_buttons & 0x1F,
+            _clamp_s8(dx),
+            _clamp_s8(dy),
+            _clamp_s8(wheel),
+        )
+
+    def to_mouse_packet(self, dx=0, dy=0, wheel=0):
+        return b"\xA1" + self.to_mouse_payload(dx=dx, dy=dy, wheel=wheel)
+
+
+def _clamp_s8(val):
+    if val < -127:
+        return -127
+    if val > 127:
+        return 127
+    return int(val)
+
+
 def _clamp_dir(val):
     if val < 0:
         return -1
@@ -181,8 +293,16 @@ def _axis_value(direction):
     return 128
 
 
-def build_sdp_record(name="eFootball BT Gamepad", provider="BTPad"):
-    descriptor_hex = HID_REPORT_DESCRIPTOR.hex()
+def build_sdp_record(name="Default BTPlay", provider="BTPlay", mode="gamepad"):
+    if mode == "kbm":
+        descriptor_hex = KBM_HID_REPORT_DESCRIPTOR.hex()
+        service_desc = "Wireless Keyboard and Mouse"
+        subclass_hex = "0xc0"
+    else:
+        descriptor_hex = HID_REPORT_DESCRIPTOR.hex()
+        service_desc = "Wireless Gamepad Controller"
+        subclass_hex = "0x08"
+
     safe_name = escape(name)
     safe_provider = escape(provider)
     return (
@@ -205,11 +325,11 @@ def build_sdp_record(name="eFootball BT Gamepad", provider="BTPad"):
         '<sequence><uuid value="0x0011" /></sequence>'
         "</sequence></sequence></attribute>\n"
         f'  <attribute id="0x0100"><text value="{safe_name}" /></attribute>\n'
-        '  <attribute id="0x0101"><text value="Wireless Gamepad Controller" /></attribute>\n'
+        f'  <attribute id="0x0101"><text value="{service_desc}" /></attribute>\n'
         f'  <attribute id="0x0102"><text value="{safe_provider}" /></attribute>\n'
         '  <attribute id="0x0200"><uint16 value="0x0100" /></attribute>\n'
         '  <attribute id="0x0201"><uint16 value="0x0111" /></attribute>\n'
-        '  <attribute id="0x0202"><uint8 value="0x08" /></attribute>\n'
+        f'  <attribute id="0x0202"><uint8 value="{subclass_hex}" /></attribute>\n'
         '  <attribute id="0x0203"><uint8 value="0x00" /></attribute>\n'
         '  <attribute id="0x0204"><boolean value="true" /></attribute>\n'
         '  <attribute id="0x0205"><boolean value="true" /></attribute>\n'

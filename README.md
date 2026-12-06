@@ -1,47 +1,134 @@
-# BTPad — Keyboard to Bluetooth Console for eFootball Mobile
+# BTPlay
 
-Turns your external Lenovo USB keyboard on Ubuntu into a Classic Bluetooth HID Gamepad (`0x1124`) that connects to your **Samsung Galaxy F62** (Android) to play **eFootball Mobile**.
+Turn your Linux external USB keyboard (and mouse) into a Classic Bluetooth HID Gamepad or Keyboard+Mouse (`0x1124`) for Android, PC, or any Bluetooth HID host.
 
-Only the external USB keyboard is grabbed while connected; your built-in laptop keyboard remains free to use normally (e.g., `Ctrl+C` to stop).
+Only the selected external keyboard and mouse are grabbed while connected; your built-in laptop keyboard and touchpad remain free to use normally (e.g., `Ctrl+C` to stop).
+
+## Features
+
+- **Gamepad & Native KBM Modes**: Emulate a Classic Bluetooth HID Gamepad (`default`, `efootball`) or a native Bluetooth HID Keyboard + Mouse (`minecraft`).
+- **Smart Device Isolation**: Auto-detects external USB keyboards and mice while keeping built-in laptop keyboards and touchpads ungrabbed.
+- **Guided Setup & Diagnostics**: Interactive `btplay init` onboarding wizard and `btplay doctor` system check.
+- **Preset & Profile Management**: Built-in presets plus exportable/importable custom JSON profiles stored privately in `~/.config/btplay/` (`0700`/`0600`).
+- **Automatic BlueZ Management**: Configures BlueZ `--noplugin=input` cleanly via systemd drop-in and restores default laptop Bluetooth with one command.
+- **Zero Bloat**: Pure Python standard library plus native Linux system packages (`python3-dbus`, `python3-gi`, `python3-evdev`, `bluez`).
+
+## Installation
+
+### Recommended (Installer Script)
+
+Installs required system dependencies (`apt-get`, `dnf`, `pacman`, or `zypper`) and installs `btplay` to `/usr/local/bin/btplay`:
+
+```bash
+git clone https://github.com/CreatorPoints/BTPad.git BTPlay
+cd BTPlay
+./install.sh
+```
+
+Installer options:
+- `./install.sh --dev` — link `/usr/local/bin/btplay` directly to this repository
+- `./install.sh --uninstall` — remove `/usr/local/bin/btplay` and `/usr/local/lib/btplay`
+
+### Alternative (`pipx` or Direct Module)
+
+```bash
+pipx install --system-site-packages .
+```
+
+Or run directly from the repository without installing:
+
+```bash
+python3 -m btplay --help
+```
 
 ## Quick Start
 
-1. Clone and run in terminal (automatically installs `python3-dbus`, `python3-gi`, `python3-evdev`, and `bluez` if missing on `apt`, `dnf`, `pacman`, or `zypper`):
+1. Run the interactive first-time setup wizard:
    ```bash
-   sudo python3 Main.py
+   sudo btplay init
    ```
-   On first run, it prompts to configure BlueZ (`--noplugin=input` via `/etc/systemd/system/bluetooth.service.d/btgamepad.conf`) so Linux lets Python handle the Bluetooth Gamepad HID channels (PSM 17 & 19). Press `Enter` (`Y`) to apply it automatically.
 
-2. On your **Samsung Galaxy F62**:
-   - Open **Settings -> Connections -> Bluetooth**.
-   - Scan and tap **`eFootball BT Gamepad`** to pair & connect.
-   - *(If you had previously paired your laptop to the phone as a regular PC, unpair it on the phone first so Android refreshes the gamepad profile.)*
+2. Start the Bluetooth HID server:
+   ```bash
+   sudo btplay start
+   ```
+   Or launch directly with a specific preset:
+   ```bash
+   sudo btplay start --preset minecraft
+   ```
+   On first run, `btplay` prompts to configure BlueZ (`--noplugin=input` via `/etc/systemd/system/bluetooth.service.d/btplay.conf`) so Linux lets `btplay` handle the Bluetooth HID channels (PSM 17 & 19).
 
-3. Open **eFootball Mobile** and enter a **Match** (VS AI or Friend Match — eFootball Mobile enables controller input inside matches; menus remain touch-controlled).
+3. On your phone or target device:
+   - Open **Bluetooth Settings**, scan, and pair/connect to **`Default BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`** (`<Preset> BTPlay`).
+   - If you previously paired your PC under a different profile (e.g., switching between Gamepad and Keyboard+Mouse, or from a regular PC pairing), unpair/forget it on the phone first so the HID descriptor refreshes.
 
-## Default eFootball Controls
+## Built-in Presets
 
-| Action | Keyboard Key | Gamepad Equivalent |
-| :--- | :--- | :--- |
-| Move Player | `W` `A` `S` `D` | Left Stick |
-| Skill Moves / Cursor Flick / Knock-On | `Arrow Keys` | Right Stick |
-| Low Pass / Pressure | `J` | `A` / Cross |
-| Lofted Pass / Cross / Slide Tackle | `K` | `B` / Circle |
-| Shoot / Clear / Teammate Pressure | `L` | `X` / Square |
-| Through Ball | `I` | `Y` / Triangle |
-| Sprint / Dash | `Space` | `R2` / `RT` |
-| Cursor Switch / 1-2 Run | `E` | `L1` / `LB` |
-| Match-up / Shield Ball | `Q` | `L2` / `LT` |
-| Close Control / Modifier | `U` | `R1` / `RB` |
-| Attack / Defense Mentality | `1` `2` `3` `4` | D-Pad |
-| Pause / Select | `O` / `Backspace` | `Start` / `Select` |
-| L3 / R3 | `Tab` / `H` | `L3` / `R3` |
+| Preset | Bluetooth Name | Mode | Description |
+| :--- | :--- | :--- | :--- |
+| `default` | `Default BTPlay` | `gamepad` | Universal Bluetooth gamepad layout |
+| `efootball` | `eFootball BTPlay` | `gamepad` | eFootball Mobile layout (`Space` Sprint `R2`, `O` Pause `Start`) |
+| `minecraft` | `Minecraft BTPlay` | `kbm` | Native Bluetooth Keyboard + Mouse passthrough for Minecraft Mobile |
 
-Edit [keymap.json](keymap.json) anytime to customize keys.
+### Gamepad Key Bindings (`default` / `efootball`)
 
-## Restoring Normal Laptop Bluetooth
+| Action | `default` Key | `efootball` Key | Gamepad Equivalent |
+| :--- | :--- | :--- | :--- |
+| Move | `W` `A` `S` `D` | `W` `A` `S` `D` | Left Stick |
+| Camera / Skill / RS | `Arrow Keys` | `Arrow Keys` | Right Stick |
+| Face Buttons | `J` `K` `L` `I` | `J` `K` `L` `I` | `A` `B` `X` `Y` |
+| Bumpers | `E` / `U` | `E` / `U` | `L1` / `R1` |
+| Triggers | `Q` / `O` | `Q` / `Space` | `L2` / `R2` |
+| D-Pad | `1` `2` `3` `4` | `1` `2` `3` `4` | D-Pad (Up/Down/Left/Right) |
+| Start / Select | `Enter` / `Backspace` | `O` / `Backspace` | `Start` / `Select` |
+| Stick Clicks | `Tab` / `H` | `Tab` / `H` | `L3` / `R3` |
 
-When you are done playing and want BlueZ's default `input` plugin re-enabled (e.g., to connect Bluetooth mice/keyboards to your laptop):
+### Keyboard + Mouse Passthrough (`minecraft`)
+
+- **Keyboard**: Forwards standard keys and modifiers (`WASD`, `Space`, `Shift`, `Ctrl`, `1-9`, `Esc`, `E`, `Q`, `F1-F12`, etc.) using 6-key rollover USB HID reports.
+- **Mouse**: Forwards relative X/Y movement, scroll wheel, and `Left`/`Right`/`Middle`/`Side`/`Extra` mouse buttons from your external USB mouse.
+
+## CLI Reference
+
+| Command | Description |
+| :--- | :--- |
+| `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse for `kbm`, Bluetooth name, BlueZ check) |
+| `sudo btplay start [options]` | Start the Bluetooth HID server |
+| `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
+| `btplay presets list` | List built-in presets and custom profiles |
+| `btplay presets show [name]` | Show keybindings or passthrough summary for a preset/profile |
+| `btplay presets use <name>` | Switch default preset/profile (updates `<Preset> BTPlay` name) |
+| `btplay presets export <name> <file>` | Export a preset/profile to JSON for customization |
+| `btplay presets import <name> <file>` | Import a custom JSON keymap into `~/.config/btplay/profiles/` |
+| `btplay bluez status` | Show BlueZ service and `--noplugin=input` status |
+| `sudo btplay bluez setup` | Enable `--noplugin=input` systemd drop-in |
+| `sudo btplay bluez restore` | Remove drop-in and restore default laptop Bluetooth |
+| `btplay doctor` | Check dependencies, BlueZ status, adapter readiness, and run HID self-tests |
+
+### `btplay start` Options
+
+- `-d, --device <path>` — Specific keyboard `/dev/input/event*` path
+- `-m, --mouse <path>` — Specific mouse `/dev/input/event*` path (for `kbm` presets)
+- `--pick` — Interactively choose input devices before starting
+- `-p, --preset <name>` — Override active preset or custom profile
+- `-k, --keymap <file>` — Load a custom JSON keymap file directly
+- `-n, --name <name>` — Override advertised Bluetooth device name
+- `--no-grab` — Do not exclusively grab input devices
+- `--auto-setup` — Configure BlueZ `--noplugin=input` without prompting
+- `--no-install-deps` — Skip automatic system dependency checks
+
+## Restoring Default Bluetooth
+
+When you finish playing and want BlueZ's default `input` plugin re-enabled (for connecting Bluetooth mice or keyboards to your PC):
+
 ```bash
-sudo python3 Main.py --restore-bluez
+sudo btplay bluez restore
+```
+
+## Development
+
+Run the test suite:
+
+```bash
+python3 -m unittest discover -s tests -v
 ```

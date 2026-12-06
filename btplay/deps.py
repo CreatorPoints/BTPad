@@ -45,6 +45,13 @@ def find_bluetoothd_binary():
     return None
 
 
+def detect_package_manager():
+    for manager, _, _, _ in PACKAGE_MANAGERS:
+        if shutil.which(manager) is not None:
+            return manager
+    return None
+
+
 def missing_dependencies():
     missing = []
     for mod in REQUIRED_MODULES:

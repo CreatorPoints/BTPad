@@ -9,18 +9,29 @@ import dbus
 import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
-from hid_descriptor import build_sdp_record
+from btplay.hid_descriptor import build_sdp_record
 
 HID_UUID = "00001124-0000-1000-8000-00805f9b34fb"
-PROFILE_PATH = "/btgamepad/profile"
-AGENT_PATH = "/btgamepad/agent"
+PROFILE_PATH = "/btplay/profile"
+AGENT_PATH = "/btplay/agent"
 PSM_CTRL = 17
 PSM_INTR = 19
 GAMEPAD_CLASS = "0x000508"
+KBM_CLASS = "0x0005C0"
 
 
 class BluezInputConflictError(RuntimeError):
     pass
+
+
+def sanitize_device_name(name):
+    cleaned = "".join(ch for ch in str(name) if ch.isprintable() and ch not in "\r\n\t")
+    cleaned = cleaned.strip()
+    if not cleaned:
+        raise ValueError("Bluetooth device name cannot be empty")
+    if len(cleaned.encode("utf-8")) > 64:
+        raise ValueError("Bluetooth device name must be at most 64 bytes")
+    return cleaned
 
 
 class HidProfile(dbus.service.Object):
@@ -98,6 +109,8 @@ def _find_adapter(bus):
 
 
 def _read_adapter_class(adapter_name):
+    if not re.fullmatch(r"hci\d+", adapter_name):
+        raise ValueError(f"Invalid adapter name: {adapter_name}")
     result = subprocess.run(
         ["hciconfig", adapter_name],
         capture_output=True,
@@ -119,14 +132,25 @@ def _set_adapter_class(adapter_name, dev_class):
 class BluetoothGamepadServer:
     def __init__(
         self,
-        device_name="eFootball BT Gamepad",
+        device_name="Default BTPlay",
         on_log=None,
         get_report_cb=None,
         on_disconnect=None,
+        mode="gamepad",
     ):
-        self.device_name = device_name
+        self.device_name = sanitize_device_name(device_name)
+        self.mode = mode
         self.on_log = on_log or (lambda msg: None)
-        self.get_report_cb = get_report_cb or (lambda: b"\x01\x00\x00\x08\x80\x80\x80\x80\x00\x00")
+        if get_report_cb is not None:
+            self.get_report_cb = get_report_cb
+        elif mode == "kbm":
+            self.get_report_cb = lambda report_id=1: (
+                b"\x02\x00\x00\x00\x00"
+                if report_id == 2
+                else b"\x01\x00\x00\x00\x00\x00\x00\x00\x00"
+            )
+        else:
+            self.get_report_cb = lambda _report_id=1: b"\x01\x00\x00\x08\x80\x80\x80\x80\x00\x00"
         self.on_disconnect = on_disconnect
         self._bus = None
         self._mainloop = None
@@ -191,7 +215,8 @@ class BluetoothGamepadServer:
         self._set_adapter_prop("Alias", dbus.String(self.device_name))
         self._set_adapter_prop("DiscoverableTimeout", dbus.UInt32(0))
         self._set_adapter_prop("Discoverable", dbus.Boolean(True))
-        _set_adapter_class(self._adapter_name, GAMEPAD_CLASS)
+        target_class = KBM_CLASS if self.mode == "kbm" else GAMEPAD_CLASS
+        _set_adapter_class(self._adapter_name, target_class)
 
         self._profile_mgr = dbus.Interface(
             self._bus.get_object("org.bluez", "/org/bluez"),
@@ -211,7 +236,7 @@ class BluetoothGamepadServer:
         opts = {
             "Name": self.device_name,
             "AutoConnect": dbus.Boolean(True),
-            "ServiceRecord": build_sdp_record(self.device_name),
+            "ServiceRecord": build_sdp_record(self.device_name, mode=self.mode),
         }
         try:
             self._profile_mgr.RegisterProfile(PROFILE_PATH, HID_UUID, opts)
@@ -257,8 +282,8 @@ class BluetoothGamepadServer:
         self.close_client()
         self.set_discoverable(True)
         self.on_log(
-            f"Ready as '{self.device_name}' ({self._adapter_addr}). "
-            "Pair/connect from your phone Bluetooth settings..."
+            f"Advertising '{self.device_name}' ({self._adapter_addr}). "
+            "Pair or connect from your target device Bluetooth settings..."
         )
 
         selector = selectors.DefaultSelector()
@@ -350,7 +375,7 @@ class BluetoothGamepadServer:
                 self._close_client_unlocked()
                 disconnected = True
         if disconnected:
-            self.on_log(f"Phone disconnected: {addr}")
+            self.on_log(f"Device disconnected: {addr}")
             if self.on_disconnect is not None:
                 self.on_disconnect()
 
@@ -366,7 +391,12 @@ class BluetoothGamepadServer:
         if msg_type == 0x40:
             report_type = param & 0x03
             if report_type == 0x01:
-                return bytes([0xA1]) + self.get_report_cb()
+                report_id = data[1] if len(data) >= 2 else 1
+                try:
+                    payload = self.get_report_cb(report_id)
+                except TypeError:
+                    payload = self.get_report_cb()
+                return bytes([0xA1]) + payload
             return b"\x02"
         if msg_type == 0x50:
             return b"\x00"
