@@ -136,7 +136,8 @@ def select_device_interactive(devices, label="keyboard"):
     if not devices:
         raise FileNotFoundError(f"No {label} input devices detected")
 
-    print(f"\nDetected {label}s:")
+    plural = "mice" if label == "mouse" else f"{label}s"
+    print(f"\nDetected {plural}:")
     for idx, dev in enumerate(devices, start=1):
         tag = f"[{dev.bus_type}]"
         id_hint = f" ({os.path.basename(dev.by_id)})" if dev.by_id else ""

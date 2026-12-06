@@ -83,4 +83,4 @@ run_root install -m 755 "${TMP_BIN}" "${BIN_PATH}"
 rm -f "${TMP_BIN}"
 
 echo "Installed btplay to ${BIN_PATH}"
-echo "Run 'btplay init' to configure your keyboard and preset, then 'sudo btplay start'."
+echo "Run 'sudo btplay init' to configure your preset and devices, then 'sudo btplay start'."

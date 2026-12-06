@@ -101,12 +101,9 @@ def _cmd_start(args):
     )
     mode = keymap_cfg.get("mode", "gamepad")
 
-    device_name = args.name
-    if not device_name:
-        if args.preset or args.keymap:
-            device_name = keymap_cfg.get("default_device_name") or default_bt_name(keymap_cfg["preset_name"])
-        else:
-            device_name = cfg.get("device_name") or default_bt_name(keymap_cfg["preset_name"])
+    device_name = args.name or keymap_cfg.get("default_device_name") or default_bt_name(
+        keymap_cfg["preset_name"]
+    )
 
     from btplay.bt_hid import BluetoothGamepadServer, BluezInputConflictError
     from btplay.devices import resolve_keyboard_device, resolve_mouse_device
@@ -305,14 +302,6 @@ def _cmd_devices(args):
     return 0
 
 
-def _is_auto_bt_name(name):
-    if not name:
-        return True
-    if name in ("BTPlay Gamepad", "eFootball BT Gamepad"):
-        return True
-    return name.endswith(" BTPlay")
-
-
 def _cmd_presets(args):
     cfg = load_config()
     active_preset = cfg.get("preset", "default")
@@ -343,8 +332,7 @@ def _cmd_presets(args):
     if args.presets_cmd == "use":
         data = resolve_keymap(preset_or_profile=args.name, cfg=cfg)
         cfg["preset"] = data["preset_name"]
-        if _is_auto_bt_name(cfg.get("device_name")):
-            cfg["device_name"] = data.get("default_device_name") or default_bt_name(cfg["preset"])
+        cfg["device_name"] = data.get("default_device_name") or default_bt_name(cfg["preset"])
         save_config(cfg)
         print(f"Active preset set to '{cfg['preset']}' (Bluetooth name: '{cfg['device_name']}').")
         return 0

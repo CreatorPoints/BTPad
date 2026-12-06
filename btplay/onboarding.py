@@ -1,7 +1,6 @@
 import os
 import sys
 from btplay.bluez_setup import enable_gamepad_mode, is_gamepad_bluez_configured
-from btplay.bt_hid import sanitize_device_name
 from btplay.config import (
     get_config_path,
     list_custom_profiles,
@@ -57,24 +56,6 @@ def _prompt_preset(current_preset):
         print("Invalid selection. Enter a number from the list.")
 
 
-def _prompt_device_name(default_name):
-    while True:
-        raw = input(f"Bluetooth device name [{default_name}]: ").strip()
-        candidate = raw or default_name
-        try:
-            return sanitize_device_name(candidate)
-        except ValueError as exc:
-            print(f"Invalid name: {exc}")
-
-
-def _is_auto_bt_name(name):
-    if not name:
-        return True
-    if name in ("BTPlay Gamepad", "eFootball BT Gamepad"):
-        return True
-    return name.endswith(" BTPlay")
-
-
 def run_init_wizard(configure_bluez=True, install_missing_deps=True, auto_start=False):
     print("BTPlay Setup")
     print("------------")
@@ -118,14 +99,9 @@ def run_init_wizard(configure_bluez=True, install_missing_deps=True, auto_start=
             elif not mouse_perm_denied:
                 print("\nNo mouse detected right now. External USB mouse will be auto-detected on start.")
 
-    suggested_name = existing.get("device_name") or preset_bt_name
-    if existing.get("preset") != preset_name and _is_auto_bt_name(suggested_name):
-        suggested_name = preset_bt_name
-    device_name = _prompt_device_name(suggested_name)
-
     new_cfg = {
         "preset": preset_name,
-        "device_name": device_name,
+        "device_name": preset_bt_name,
         "device_by_id": selected_kb.by_id if selected_kb else existing.get("device_by_id", ""),
         "device_name_match": selected_kb.name if selected_kb else existing.get("device_name_match", ""),
         "device_path": selected_kb.path if selected_kb else existing.get("device_path", ""),
@@ -135,7 +111,8 @@ def run_init_wizard(configure_bluez=True, install_missing_deps=True, auto_start=
         "grab": existing.get("grab", True),
     }
     saved = save_config(new_cfg)
-    print(f"\nSaved configuration to {get_config_path()}")
+    print(f"\nBluetooth name: {preset_bt_name}")
+    print(f"Saved configuration to {get_config_path()}")
 
     if configure_bluez and not is_gamepad_bluez_configured():
         if os.geteuid() == 0:

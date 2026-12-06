@@ -189,9 +189,11 @@ class TestDevicesAndOnboarding(unittest.TestCase):
                             with patch("btplay.onboarding.discover_keyboards", return_value=(fake_kbs, False)):
                                 with patch("btplay.onboarding.discover_mice", return_value=(fake_mice, False)):
                                     with patch("btplay.onboarding.is_gamepad_bluez_configured", return_value=True):
-                                        with patch("builtins.input", side_effect=["3", "1", "1", ""]):
-                                            with redirect_stdout(io.StringIO()):
+                                        with patch("builtins.input", side_effect=["3", "1", "1"]):
+                                            out = io.StringIO()
+                                            with redirect_stdout(out):
                                                 saved = run_init_wizard()
+                    self.assertIn("Detected mice:", out.getvalue())
                     self.assertEqual(saved["preset"], "minecraft")
                     self.assertEqual(saved["device_name"], "Minecraft BTPlay")
                     self.assertEqual(saved["device_by_id"], "/dev/input/by-id/usb-Keychron-kbd")

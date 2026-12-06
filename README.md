@@ -92,7 +92,7 @@ python3 -m btplay --help
 
 | Command | Description |
 | :--- | :--- |
-| `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse for `kbm`, Bluetooth name, BlueZ check) |
+| `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse for `kbm`, BlueZ check) |
 | `sudo btplay start [options]` | Start the Bluetooth HID server |
 | `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
 | `btplay presets list` | List built-in presets and custom profiles |
