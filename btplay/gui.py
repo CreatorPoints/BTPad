@@ -404,6 +404,10 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._bluez_restore_btn.connect("clicked", lambda _w: self._run_bluez_action("restore"))
         bluez_row.pack_end(self._bluez_restore_btn, False, False, 0)
 
+        self._bluez_forget_btn = Gtk.Button(label="Reset BT Pairings")
+        self._bluez_forget_btn.connect("clicked", lambda _w: self._run_bluez_action("forget"))
+        bluez_row.pack_end(self._bluez_forget_btn, False, False, 0)
+
         log_frame = Gtk.Frame(label=" Terminal Logs ")
         root.pack_start(log_frame, True, True, 0)
         log_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

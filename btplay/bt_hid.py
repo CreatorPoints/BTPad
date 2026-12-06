@@ -34,6 +34,71 @@ def sanitize_device_name(name):
     return cleaned
 
 
+def _trust_device(bus, device_path):
+    try:
+        props = dbus.Interface(
+            bus.get_object("org.bluez", device_path),
+            "org.freedesktop.DBus.Properties",
+        )
+        props.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+    except dbus.DBusException:
+        pass
+
+
+def list_bonded_phones(bus=None):
+    owned_bus = bus or dbus.SystemBus()
+    manager = dbus.Interface(
+        owned_bus.get_object("org.bluez", "/"),
+        "org.freedesktop.DBus.ObjectManager",
+    )
+    phones = []
+    for path, interfaces in manager.GetManagedObjects().items():
+        dev = interfaces.get("org.bluez.Device1")
+        if dev is None or not bool(dev.get("Paired", False)):
+            continue
+        icon = str(dev.get("Icon", ""))
+        if icon in ("phone", ""):
+            phones.append(
+                {
+                    "path": str(path),
+                    "address": str(dev.get("Address", "")),
+                    "name": str(dev.get("Alias") or dev.get("Name") or "Unknown"),
+                    "trusted": bool(dev.get("Trusted", False)),
+                    "connected": bool(dev.get("Connected", False)),
+                }
+            )
+    return phones
+
+
+def remove_bonded_devices(mac_address=None):
+    bus = dbus.SystemBus()
+    adapter_path = _find_adapter(bus)
+    adapter = dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.bluez.Adapter1")
+    manager = dbus.Interface(
+        bus.get_object("org.bluez", "/"),
+        "org.freedesktop.DBus.ObjectManager",
+    )
+    removed = []
+    target_mac = mac_address.strip().upper() if mac_address else None
+    for path, interfaces in manager.GetManagedObjects().items():
+        dev = interfaces.get("org.bluez.Device1")
+        if dev is None:
+            continue
+        addr = str(dev.get("Address", "")).upper()
+        icon = str(dev.get("Icon", ""))
+        if target_mac:
+            if addr != target_mac:
+                continue
+        elif not bool(dev.get("Paired", False)) or icon not in ("phone", ""):
+            continue
+        try:
+            adapter.RemoveDevice(path)
+            removed.append(f"{dev.get('Alias') or addr} ({addr})")
+        except dbus.DBusException:
+            pass
+    return removed
+
+
 class HidProfile(dbus.service.Object):
     def __init__(self, bus, path):
         super().__init__(bus, path)
@@ -55,6 +120,7 @@ class HidProfile(dbus.service.Object):
 class HidPairingAgent(dbus.service.Object):
     def __init__(self, bus, path, on_log):
         super().__init__(bus, path)
+        self.bus = bus
         self.on_log = on_log
 
     @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
@@ -63,16 +129,19 @@ class HidPairingAgent(dbus.service.Object):
 
     @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
     def AuthorizeService(self, device, uuid):
+        _trust_device(self.bus, device)
         if uuid.lower() != HID_UUID:
             raise dbus.DBusException("org.bluez.Error.Rejected", "Service rejected")
         self.on_log(f"Authorized HID connection for {device}")
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
     def RequestPinCode(self, device):
+        _trust_device(self.bus, device)
         return "0000"
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="u")
     def RequestPasskey(self, device):
+        _trust_device(self.bus, device)
         return dbus.UInt32(0)
 
     @dbus.service.method("org.bluez.Agent1", in_signature="ouq", out_signature="")
@@ -85,10 +154,12 @@ class HidPairingAgent(dbus.service.Object):
 
     @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
     def RequestConfirmation(self, device, passkey):
+        _trust_device(self.bus, device)
         self.on_log(f"Confirmed pairing for {device} (passkey {passkey:06d})")
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
     def RequestAuthorization(self, device):
+        _trust_device(self.bus, device)
         self.on_log(f"Authorized pairing for {device}")
 
     @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
@@ -162,6 +233,8 @@ class BluetoothGamepadServer:
         self._orig_alias = None
         self._orig_class = None
         self._orig_discoverable = None
+        self._target_class = KBM_CLASS if mode == "kbm" else GAMEPAD_CLASS
+        self._class_signal_match = None
         self._profile_mgr = None
         self._agent_mgr = None
         self._profile = None
@@ -189,6 +262,21 @@ class BluetoothGamepadServer:
                     continue
                 raise
 
+    def _apply_target_class(self):
+        if self._adapter_name:
+            try:
+                _set_adapter_class(self._adapter_name, self._target_class)
+            except Exception:
+                pass
+
+    def _on_adapter_props_changed(self, interface, changed, _invalidated):
+        if self._stop_event.is_set() or interface != "org.bluez.Adapter1":
+            return
+        if "Class" in changed:
+            val = int(changed["Class"])
+            if val != int(self._target_class, 16):
+                self._apply_target_class()
+
     def start(self):
         self._stop_event.clear()
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
@@ -208,6 +296,10 @@ class BluetoothGamepadServer:
         self._adapter_addr = str(self._adapter_props.Get("org.bluez.Adapter1", "Address"))
         self._orig_class = _read_adapter_class(self._adapter_name)
 
+        self._mainloop = GLib.MainLoop()
+        self._loop_thread = threading.Thread(target=self._mainloop.run, daemon=True)
+        self._loop_thread.start()
+
         if not bool(self._adapter_props.Get("org.bluez.Adapter1", "Powered")):
             self._set_adapter_prop("Powered", dbus.Boolean(True))
         self._set_adapter_prop("Pairable", dbus.Boolean(True))
@@ -215,8 +307,10 @@ class BluetoothGamepadServer:
         self._set_adapter_prop("Alias", dbus.String(self.device_name))
         self._set_adapter_prop("DiscoverableTimeout", dbus.UInt32(0))
         self._set_adapter_prop("Discoverable", dbus.Boolean(True))
-        target_class = KBM_CLASS if self.mode == "kbm" else GAMEPAD_CLASS
-        _set_adapter_class(self._adapter_name, target_class)
+
+        for phone in list_bonded_phones(self._bus):
+            if not phone["trusted"]:
+                _trust_device(self._bus, phone["path"])
 
         self._profile_mgr = dbus.Interface(
             self._bus.get_object("org.bluez", "/org/bluez"),
@@ -236,6 +330,8 @@ class BluetoothGamepadServer:
         opts = {
             "Name": self.device_name,
             "AutoConnect": dbus.Boolean(True),
+            "RequireAuthentication": dbus.Boolean(False),
+            "RequireAuthorization": dbus.Boolean(False),
             "ServiceRecord": build_sdp_record(self.device_name, mode=self.mode),
         }
         try:
@@ -247,6 +343,14 @@ class BluetoothGamepadServer:
                     "BlueZ input plugin is claiming HID UUID (0x1124)"
                 ) from exc
             raise
+
+        self._class_signal_match = self._bus.add_signal_receiver(
+            self._on_adapter_props_changed,
+            dbus_interface="org.freedesktop.DBus.Properties",
+            signal_name="PropertiesChanged",
+            path=self._adapter_path,
+        )
+        self._apply_target_class()
 
         try:
             self._sock_ctrl = socket.socket(
@@ -265,10 +369,6 @@ class BluetoothGamepadServer:
             self.stop()
             raise
 
-        self._mainloop = GLib.MainLoop()
-        self._loop_thread = threading.Thread(target=self._mainloop.run, daemon=True)
-        self._loop_thread.start()
-
     def set_discoverable(self, enabled):
         if self._adapter_props is not None:
             try:
@@ -277,14 +377,24 @@ class BluetoothGamepadServer:
                 )
             except dbus.DBusException:
                 pass
+            if enabled:
+                self._apply_target_class()
 
     def wait_for_connection(self):
         self.close_client()
         self.set_discoverable(True)
+        self._apply_target_class()
         self.on_log(
-            f"Advertising '{self.device_name}' ({self._adapter_addr}). "
-            "Pair or connect from your target device Bluetooth settings..."
+            f"Advertising '{self.device_name}' ({self._adapter_addr}, class {self._target_class}). "
+            "Pair or connect from your phone Bluetooth settings..."
         )
+        phones = list_bonded_phones(self._bus)
+        if phones:
+            names = ", ".join(p["name"] for p in phones)
+            self.on_log(
+                f"Previously paired phones: {names}. "
+                "If pairing fails, click 'Reset BT Pairings' (or run 'sudo btplay bluez forget') and unpair on your phone."
+            )
 
         selector = selectors.DefaultSelector()
         selector.register(self._sock_ctrl, selectors.EVENT_READ)
@@ -446,6 +556,12 @@ class BluetoothGamepadServer:
 
     def stop(self):
         self._stop_event.set()
+        if self._class_signal_match is not None:
+            try:
+                self._class_signal_match.remove()
+            except Exception:
+                pass
+            self._class_signal_match = None
         self.close_client()
         _safe_close(self._sock_ctrl)
         _safe_close(self._sock_intr)

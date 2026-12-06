@@ -128,7 +128,7 @@ def _cmd_start(args):
         keymap_cfg["preset_name"]
     )
 
-    from btplay.bt_hid import BluetoothGamepadServer, BluezInputConflictError
+    from btplay.bt_hid import BluetoothGamepadServer, BluezInputConflictError, remove_bonded_devices
     from btplay.devices import resolve_keyboard_device, resolve_mouse_device
     from btplay.input_reader import KbmController, KeyboardController
 
@@ -270,6 +270,10 @@ def _cmd_start(args):
 
     try:
         _ensure_bluez_ready(args.auto_setup)
+        if args.fresh:
+            removed = remove_bonded_devices()
+            if removed:
+                print(f"Cleared stale paired phones: {', '.join(removed)}")
         try:
             server.start()
         except BluezInputConflictError:
@@ -472,6 +476,16 @@ def _cmd_bluez(args):
         print("BlueZ restored to default configuration.")
         return 0
 
+    if args.bluez_cmd == "forget":
+        from btplay.bt_hid import remove_bonded_devices
+
+        removed = remove_bonded_devices(mac_address=args.mac)
+        if removed:
+            print(f"Removed Bluetooth pairings: {', '.join(removed)}")
+        else:
+            print("No paired phone devices found to remove.")
+        return 0
+
     return 1
 
 
@@ -586,6 +600,7 @@ def build_parser():
     start_p.add_argument("-n", "--name", default=None, help="Advertised Bluetooth device name")
     start_p.add_argument("--no-grab", action="store_true", help="Do not exclusively grab input events")
     start_p.add_argument("--auto-setup", action="store_true", help="Configure BlueZ without prompting")
+    start_p.add_argument("--fresh", action="store_true", help="Remove stale paired phone bonds before advertising")
     start_p.add_argument("--no-install-deps", action="store_true", help="Skip automatic dependency installation")
     start_p.add_argument("--display", action="store_true", help="Mirror Android screen and audio over USB via scrcpy")
     start_p.add_argument("--keep-screen-on", action="store_true", help="Keep phone screen on when using --display")
@@ -653,6 +668,8 @@ def build_parser():
     bluez_sub.add_parser("status", help="Show current BlueZ configuration status")
     bluez_sub.add_parser("setup", help="Enable BlueZ HID mode (--noplugin=input)")
     bluez_sub.add_parser("restore", help="Restore BlueZ default configuration")
+    forget_p = bluez_sub.add_parser("forget", help="Remove stale paired phone bonds from BlueZ")
+    forget_p.add_argument("mac", nargs="?", default=None, help="Optional Bluetooth MAC address")
 
     subparsers.add_parser("doctor", help="Check dependencies, BlueZ status, and run HID self-test")
     comp_p = subparsers.add_parser("companion", help="Receive screen & game audio from BTPlay Companion Android app")

@@ -183,6 +183,7 @@ No free USB port for your phone? **BTPlay** automatically falls back from **USB*
 | `btplay bluez status` | Show BlueZ service and `--noplugin=input` status |
 | `sudo btplay bluez setup` | Enable `--noplugin=input` systemd drop-in |
 | `sudo btplay bluez restore` | Remove drop-in and restore default laptop Bluetooth |
+| `sudo btplay bluez forget [mac]` | Remove stale paired phone bonds from BlueZ if pairing fails |
 | `btplay doctor` | Run diagnostics and HID self-tests |
 
 <details>
@@ -196,6 +197,7 @@ No free USB port for your phone? **BTPlay** automatically falls back from **USB*
 - `-n, --name <name>` — Override advertised Bluetooth device name
 - `--no-grab` — Do not exclusively grab input devices
 - `--auto-setup` — Configure BlueZ `--noplugin=input` without prompting
+- `--fresh` — Remove stale paired phone bonds before advertising
 - `--no-install-deps` — Skip automatic system dependency checks
 - `--display` — Mirror Android screen and audio over USB via `scrcpy`
 - `--keep-screen-on` — Keep the phone screen on when `--display` is active
