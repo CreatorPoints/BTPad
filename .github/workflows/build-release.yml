@@ -16,15 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install system test dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-dbus python3-gi python3-evdev gir1.2-gtk-3.0
+          sudo apt-get install -y python3-dbus python3-gi python3-evdev gir1.2-gtk-3.0 bluez xvfb
       - name: Run Python unit tests
-        run: python3 -m unittest discover -s tests -v
+        run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
 
   build-android-apk:
     runs-on: ubuntu-latest
@@ -34,9 +31,13 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Install Android API 34 and build-tools 34.0.0
-        run: yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - name: Ensure Android API 34 and build-tools 34.0.0
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          if [[ ! -f "${SDK_DIR}/platforms/android-34/android.jar" ]] || [[ ! -x "${SDK_DIR}/build-tools/34.0.0/aapt2" ]]; then
+            yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_DIR}" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+          fi
       - name: Build signed companion APK
         run: ./android/build-apk.sh
       - name: Upload APK artifact
