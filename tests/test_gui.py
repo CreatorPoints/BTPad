@@ -56,6 +56,15 @@ class TestGuiHelpers(unittest.TestCase):
             self.assertEqual(code, 0)
             mock_launch.assert_called_once()
 
+    def test_app_activate_calls_show_all_and_present(self):
+        app = gui.BTPlayApplication()
+        fake_win = unittest.mock.MagicMock()
+        with patch.object(app, "get_active_window", return_value=None):
+            with patch("btplay.gui.BTPlayWindow", return_value=fake_win):
+                app.do_activate()
+        fake_win.show_all.assert_called_once()
+        fake_win.present.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from btplay.bluez_setup import get_bluez_status
 from btplay.config import (
@@ -21,11 +21,14 @@ from btplay.display import find_scrcpy_binary, get_scrcpy_version
 from btplay.presets import PRESETS, default_bt_name, list_presets
 
 CSS_BYTES = b"""
-.btplay-log {
+textview.btplay-log,
+textview.btplay-log text {
     font-family: monospace;
     font-size: 10pt;
     background-color: #16181d;
     color: #e6edf3;
+}
+textview.btplay-log {
     padding: 8px;
 }
 .btplay-status-pill {
@@ -36,6 +39,13 @@ CSS_BYTES = b"""
     background-color: rgba(128, 128, 128, 0.2);
 }
 """
+
+
+def _ellipsize_combo(combo):
+    for cell in combo.get_cells():
+        if isinstance(cell, Gtk.CellRendererText):
+            cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+            cell.set_property("max-width-chars", 34)
 
 
 def _resolve_cli_exec():
@@ -196,6 +206,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         input_box.pack_start(kbd_row, False, False, 0)
         kbd_row.pack_start(Gtk.Label(label="Keyboard:", xalign=0), False, False, 0)
         self._kbd_combo = Gtk.ComboBoxText()
+        _ellipsize_combo(self._kbd_combo)
         self._kbd_combo.connect("changed", self._on_setting_changed)
         kbd_row.pack_start(self._kbd_combo, True, True, 0)
 
@@ -204,6 +215,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._mouse_title = Gtk.Label(label="Mouse:", xalign=0)
         mouse_row.pack_start(self._mouse_title, False, False, 0)
         self._mouse_combo = Gtk.ComboBoxText()
+        _ellipsize_combo(self._mouse_combo)
         self._mouse_combo.connect("changed", self._on_setting_changed)
         mouse_row.pack_start(self._mouse_combo, True, True, 0)
 
@@ -617,7 +629,9 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 self._proc = None
         self._set_running_ui(False)
         self._refresh_bluez_status()
-        if code not in (0, -15, 130):
+        if code in (126, 127):
+            self._append_log("Authentication canceled or pkexec denied.")
+        elif code not in (0, -15, 130):
             self._append_log(f"Session exited with code {code}.")
         return False
 
@@ -673,6 +687,7 @@ class BTPlayApplication(Gtk.Application):
         win = self.get_active_window()
         if win is None:
             win = BTPlayWindow(self)
+        win.show_all()
         win.present()
 
 

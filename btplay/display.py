@@ -105,11 +105,20 @@ def _desktop_user_spawn_kwargs():
         bus_sock = os.path.join(xdg_runtime, "bus")
         if not env.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(bus_sock):
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_sock}"
-        if not env.get("WAYLAND_DISPLAY") and os.path.exists(os.path.join(xdg_runtime, "wayland-0")):
-            env["WAYLAND_DISPLAY"] = "wayland-0"
+        if not env.get("WAYLAND_DISPLAY"):
+            for sock_name in ("wayland-0", "wayland-1"):
+                if os.path.exists(os.path.join(xdg_runtime, sock_name)):
+                    env["WAYLAND_DISPLAY"] = sock_name
+                    break
 
-    if not env.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
-        env["DISPLAY"] = ":0"
+    if not env.get("DISPLAY"):
+        if os.path.exists("/tmp/.X11-unix/X0"):
+            env["DISPLAY"] = ":0"
+        elif os.path.isdir("/tmp/.X11-unix"):
+            for entry in sorted(os.listdir("/tmp/.X11-unix")):
+                if entry.startswith("X") and entry[1:].isdigit():
+                    env["DISPLAY"] = f":{entry[1:]}"
+                    break
 
     return {
         "env": env,
