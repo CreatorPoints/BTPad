@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import glob
 import os
+import struct
 
 try:
     from evdev import InputDevice, ecodes
@@ -19,6 +20,7 @@ BUS_LABELS = {
 }
 
 TOUCHPAD_NAME_TOKENS = ("touchpad", "trackpad", "synaptics", "elan")
+WORD_BITS = struct.calcsize("P") * 8
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,45 @@ def _is_external_device(name, bustype):
     return bustype in (0x03, 0x05)
 
 
+def _sysfs_has_bit(cap_text, bit):
+    words = [int(w, 16) for w in cap_text.strip().split() if w]
+    idx = bit // WORD_BITS
+    if idx >= len(words):
+        return False
+    word = words[len(words) - 1 - idx]
+    return bool((word >> (bit % WORD_BITS)) & 1)
+
+
+def _inspect_sysfs_device(event_path):
+    event_name = os.path.basename(event_path)
+    sys_dev_dir = f"/sys/class/input/{event_name}/device"
+    if not os.path.isdir(sys_dev_dir):
+        return None
+    try:
+        with open(os.path.join(sys_dev_dir, "name"), "r", encoding="utf-8") as handle:
+            name = handle.read().strip()
+        with open(os.path.join(sys_dev_dir, "id/bustype"), "r", encoding="utf-8") as handle:
+            bustype = int(handle.read().strip(), 16)
+        with open(os.path.join(sys_dev_dir, "capabilities/key"), "r", encoding="utf-8") as handle:
+            key_cap = handle.read()
+        with open(os.path.join(sys_dev_dir, "capabilities/rel"), "r", encoding="utf-8") as handle:
+            rel_cap = handle.read()
+    except (OSError, ValueError):
+        return None
+
+    is_kbd = (
+        _sysfs_has_bit(key_cap, ecodes.KEY_W)
+        and _sysfs_has_bit(key_cap, ecodes.KEY_A)
+        and _sysfs_has_bit(key_cap, ecodes.KEY_SPACE)
+    )
+    is_mouse = (
+        _sysfs_has_bit(rel_cap, ecodes.REL_X)
+        and _sysfs_has_bit(rel_cap, ecodes.REL_Y)
+        and _sysfs_has_bit(key_cap, ecodes.BTN_LEFT)
+    )
+    return name, bustype, is_kbd, is_mouse
+
+
 def _discover_by_kind(kind="keyboard", include_all=False):
     by_id_lookup = _by_id_map()
     devices = []
@@ -84,41 +125,53 @@ def _discover_by_kind(kind="keyboard", include_all=False):
 
     for path in sorted(glob.glob("/dev/input/event*")):
         dev = None
+        name = None
+        bustype = None
+        is_kbd = False
+        is_mouse = False
+
         try:
             dev = InputDevice(path)
             is_kbd = _supports_full_keyboard(dev)
             is_mouse = _supports_mouse(dev)
-            if not include_all:
-                if kind == "keyboard" and not is_kbd:
-                    continue
-                if kind == "mouse" and not is_mouse:
-                    continue
-                if kind == "any" and not (is_kbd or is_mouse):
-                    continue
             bustype = dev.info.bustype
-            bus_label = BUS_LABELS.get(bustype, f"Bus-{bustype:#x}")
-            dev_kind = "keyboard" if is_kbd else ("mouse" if is_mouse else "other")
-            real = os.path.realpath(dev.path)
-            devices.append(
-                KeyboardInfo(
-                    path=dev.path,
-                    by_id=by_id_lookup.get(real, ""),
-                    name=dev.name or "Unknown Input Device",
-                    bus_type=bus_label,
-                    is_external=_is_external_device(dev.name, bustype),
-                    kind=dev_kind,
-                )
-            )
+            name = dev.name or "Unknown Input Device"
         except PermissionError:
-            permission_denied = True
+            sys_info = _inspect_sysfs_device(path)
+            if sys_info is None:
+                permission_denied = True
+                continue
+            name, bustype, is_kbd, is_mouse = sys_info
         except OSError:
-            pass
+            continue
         finally:
             if dev is not None:
                 try:
                     dev.close()
                 except OSError:
                     pass
+
+        if not include_all:
+            if kind == "keyboard" and not is_kbd:
+                continue
+            if kind == "mouse" and not is_mouse:
+                continue
+            if kind == "any" and not (is_kbd or is_mouse):
+                continue
+
+        bus_label = BUS_LABELS.get(bustype, f"Bus-{bustype:#x}")
+        dev_kind = "keyboard" if is_kbd else ("mouse" if is_mouse else "other")
+        real = os.path.realpath(path)
+        devices.append(
+            KeyboardInfo(
+                path=path,
+                by_id=by_id_lookup.get(real, ""),
+                name=name or "Unknown Input Device",
+                bus_type=bus_label,
+                is_external=_is_external_device(name, bustype),
+                kind=dev_kind,
+            )
+        )
 
     devices.sort(key=lambda item: (0 if item.is_external else 1, item.path))
     return devices, permission_denied

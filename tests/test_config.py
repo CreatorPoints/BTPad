@@ -16,9 +16,19 @@ class TestConfigAndPresets(unittest.TestCase):
 
     def test_default_bt_naming_convention(self):
         self.assertEqual(default_bt_name("default"), "Default BTPlay")
+        self.assertEqual(default_bt_name("kbm"), "KBM BTPlay")
         self.assertEqual(default_bt_name("efootball"), "eFootball BTPlay")
         self.assertEqual(default_bt_name("minecraft"), "Minecraft BTPlay")
         self.assertEqual(default_bt_name("custom_kbm"), "Custom Kbm BTPlay")
+
+    def test_resolve_desktop_user_prefers_pkexec_uid(self):
+        fake_pw = type("FakePw", (), {"pw_dir": "/home/alice", "pw_uid": 1001, "pw_gid": 1001})()
+        with patch("btplay.config.os.geteuid", return_value=0):
+            with patch("btplay.config.os.path.isdir", return_value=True):
+                with patch.dict(os.environ, {"PKEXEC_UID": "1001"}, clear=True):
+                    with patch("btplay.config.pwd.getpwuid", return_value=fake_pw):
+                        pw = config.resolve_desktop_user()
+                        self.assertIs(pw, fake_pw)
 
     def test_save_and_load_config_permissions(self):
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -16,16 +16,38 @@ def validate_profile_name(name):
     return name
 
 
-def _resolve_owner_context():
+def resolve_desktop_user():
     if os.geteuid() == 0:
+        pkexec_uid = os.environ.get("PKEXEC_UID", "").strip()
+        if pkexec_uid.isdigit():
+            uid = int(pkexec_uid)
+            if uid != 0:
+                try:
+                    pw = pwd.getpwuid(uid)
+                    if os.path.isdir(pw.pw_dir):
+                        return pw
+                except KeyError:
+                    pass
         sudo_user = os.environ.get("SUDO_USER", "").strip()
         if sudo_user and sudo_user != "root":
             try:
                 pw = pwd.getpwnam(sudo_user)
                 if pw.pw_uid != 0 and os.path.isdir(pw.pw_dir):
-                    return pw.pw_dir, pw.pw_uid, pw.pw_gid
+                    return pw
             except KeyError:
                 pass
+        return None
+    try:
+        return pwd.getpwuid(os.getuid())
+    except KeyError:
+        return None
+
+
+def _resolve_owner_context():
+    pw = resolve_desktop_user()
+    if pw is not None:
+        return pw.pw_dir, pw.pw_uid, pw.pw_gid
+    if os.geteuid() == 0:
         return os.path.expanduser("~"), 0, 0
     return os.path.expanduser("~"), os.getuid(), os.getgid()
 
@@ -92,6 +114,14 @@ def load_config():
             "mouse_name_match": "",
             "mouse_path": "",
             "grab": True,
+            "auto_setup": True,
+            "display_enabled": False,
+            "display_screen_off": True,
+            "display_audio": True,
+            "display_fullscreen": False,
+            "display_max_fps": "",
+            "display_bit_rate": "",
+            "display_serial": "",
         }
     with open(path, "r", encoding="utf-8") as handle:
         data = json.load(handle)
@@ -108,6 +138,14 @@ def load_config():
         "mouse_name_match": str(data.get("mouse_name_match") or ""),
         "mouse_path": str(data.get("mouse_path") or ""),
         "grab": bool(data.get("grab", True)),
+        "auto_setup": bool(data.get("auto_setup", True)),
+        "display_enabled": bool(data.get("display_enabled", False)),
+        "display_screen_off": bool(data.get("display_screen_off", True)),
+        "display_audio": bool(data.get("display_audio", True)),
+        "display_fullscreen": bool(data.get("display_fullscreen", False)),
+        "display_max_fps": str(data.get("display_max_fps") or ""),
+        "display_bit_rate": str(data.get("display_bit_rate") or ""),
+        "display_serial": str(data.get("display_serial") or ""),
     }
 
 
@@ -123,6 +161,14 @@ def save_config(cfg):
         "mouse_name_match": str(cfg.get("mouse_name_match") or ""),
         "mouse_path": str(cfg.get("mouse_path") or ""),
         "grab": bool(cfg.get("grab", True)),
+        "auto_setup": bool(cfg.get("auto_setup", True)),
+        "display_enabled": bool(cfg.get("display_enabled", False)),
+        "display_screen_off": bool(cfg.get("display_screen_off", True)),
+        "display_audio": bool(cfg.get("display_audio", True)),
+        "display_fullscreen": bool(cfg.get("display_fullscreen", False)),
+        "display_max_fps": str(cfg.get("display_max_fps") or ""),
+        "display_bit_rate": str(cfg.get("display_bit_rate") or ""),
+        "display_serial": str(cfg.get("display_serial") or ""),
     }
     _write_private_json(get_config_path(), payload)
     return payload

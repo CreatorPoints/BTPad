@@ -1,8 +1,8 @@
 import os
-import pwd
 import re
 import shutil
 import subprocess
+from btplay.config import resolve_desktop_user
 
 VERSION_RE = re.compile(r"scrcpy\s+(\d+)\.(\d+)")
 SERIAL_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,64}$")
@@ -87,15 +87,8 @@ def _desktop_user_spawn_kwargs():
         env["PATH"] = f"{base_path}:{env.get('PATH', '')}"
         return {"env": env}
 
-    sudo_user = os.environ.get("SUDO_USER", "").strip()
-    if not sudo_user or sudo_user == "root":
-        env = os.environ.copy()
-        env["PATH"] = f"{base_path}:{env.get('PATH', '')}"
-        return {"env": env}
-
-    try:
-        pw = pwd.getpwnam(sudo_user)
-    except KeyError:
+    pw = resolve_desktop_user()
+    if pw is None or pw.pw_uid == 0:
         env = os.environ.copy()
         env["PATH"] = f"{base_path}:{env.get('PATH', '')}"
         return {"env": env}

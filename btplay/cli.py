@@ -84,6 +84,11 @@ def _ensure_bluez_ready(auto_setup):
 
 
 def _cmd_start(args):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True)
+
     if not args.no_install_deps:
         ensure_dependencies(force=False)
 
@@ -212,6 +217,19 @@ def _cmd_start(args):
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
+
+    if args.stdin_stop:
+        def _watch_stdin():
+            try:
+                while True:
+                    line = sys.stdin.readline()
+                    if not line or line.strip().upper() == "STOP":
+                        break
+            except OSError:
+                pass
+            handle_signal(signal.SIGTERM, None)
+
+        threading.Thread(target=_watch_stdin, daemon=True).start()
 
     try:
         _ensure_bluez_ready(args.auto_setup)
@@ -460,6 +478,7 @@ def build_parser():
     start_p.add_argument("--max-fps", type=int, default=None, help="Limit USB display mirror frame rate")
     start_p.add_argument("--bit-rate", default=None, help="Video bit rate for USB display mirror (e.g. 16M)")
     start_p.add_argument("--serial", default=None, help="Specific ADB USB device serial")
+    start_p.add_argument("--stdin-stop", action="store_true", help=argparse.SUPPRESS)
 
     disp_p = subparsers.add_parser("display", help="Mirror Android screen and audio over USB via scrcpy")
     disp_p.add_argument("--keep-screen-on", action="store_true", help="Keep phone screen on instead of turning it off")
@@ -498,6 +517,7 @@ def build_parser():
     bluez_sub.add_parser("restore", help="Restore BlueZ default configuration")
 
     subparsers.add_parser("doctor", help="Check dependencies, BlueZ status, and run HID self-test")
+    subparsers.add_parser("gui", help="Launch the BTPlay desktop app")
 
     return parser
 
@@ -526,6 +546,10 @@ def main(argv=None):
             return run_doctor()
         if args.command == "display":
             return _cmd_display(args)
+        if args.command == "gui":
+            from btplay.gui import launch_gui
+
+            return launch_gui()
     except KeyboardInterrupt:
         print("\nInterrupted.")
         return 130

@@ -1,6 +1,7 @@
 PRESETS = {
     "default": {
         "mode": "gamepad",
+        "label": "Default Gamepad",
         "description": "Universal Bluetooth gamepad layout (WASD + Arrows + J/K/L/I)",
         "default_name": "Default BTPlay",
         "bindings": {
@@ -30,8 +31,16 @@ PRESETS = {
             "KEY_4": "DPAD_RIGHT",
         },
     },
+    "kbm": {
+        "mode": "kbm",
+        "label": "Default Keyboard & Mouse",
+        "description": "Universal native Bluetooth Keyboard & Mouse passthrough",
+        "default_name": "KBM BTPlay",
+        "bindings": {},
+    },
     "efootball": {
         "mode": "gamepad",
+        "label": "eFootball Gamepad",
         "description": "eFootball Mobile layout (Space=Sprint R2, O=Pause)",
         "default_name": "eFootball BTPlay",
         "bindings": {
@@ -63,6 +72,7 @@ PRESETS = {
     },
     "minecraft": {
         "mode": "kbm",
+        "label": "Minecraft Keyboard & Mouse",
         "description": "Native Bluetooth Keyboard & Mouse passthrough for Minecraft Mobile",
         "default_name": "Minecraft BTPlay",
         "bindings": {},
@@ -82,6 +92,7 @@ def list_presets():
         {
             "name": name,
             "mode": spec["mode"],
+            "label": spec["label"],
             "description": spec["description"],
             "default_name": spec["default_name"],
             "bindings": dict(spec["bindings"]),
@@ -98,6 +109,7 @@ def get_preset(name):
     return {
         "name": name,
         "mode": spec["mode"],
+        "label": spec["label"],
         "description": spec["description"],
         "default_name": spec["default_name"],
         "bindings": dict(spec["bindings"]),

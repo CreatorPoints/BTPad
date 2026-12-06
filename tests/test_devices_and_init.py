@@ -10,6 +10,7 @@ from btplay import config
 from btplay.devices import (
     KeyboardInfo,
     _is_external_device,
+    _sysfs_has_bit,
     discover_keyboards,
     resolve_keyboard_device,
     resolve_mouse_device,
@@ -69,9 +70,26 @@ class TestDevicesAndOnboarding(unittest.TestCase):
     def test_discover_keyboards_reports_permission_denied(self):
         with patch("btplay.devices.glob.glob", return_value=["/dev/input/event0"]):
             with patch("btplay.devices.InputDevice", side_effect=PermissionError("denied")):
-                kbs, perm_denied = discover_keyboards()
-                self.assertEqual(kbs, [])
-                self.assertTrue(perm_denied)
+                with patch("btplay.devices._inspect_sysfs_device", return_value=None):
+                    kbs, perm_denied = discover_keyboards()
+                    self.assertEqual(kbs, [])
+                    self.assertTrue(perm_denied)
+
+    def test_sysfs_bitmask_parsing_and_fallback(self):
+        self.assertTrue(_sysfs_has_bit("10000 0000000000000001", 0))
+        self.assertFalse(_sysfs_has_bit("1", 5))
+        with patch("btplay.devices.glob.glob", return_value=["/dev/input/event6"]):
+            with patch("btplay.devices.InputDevice", side_effect=PermissionError("denied")):
+                with patch(
+                    "btplay.devices._inspect_sysfs_device",
+                    return_value=("USB Keyboard", 0x03, True, False),
+                ):
+                    with patch("btplay.devices._by_id_map", return_value={}):
+                        kbs, perm_denied = discover_keyboards()
+                        self.assertFalse(perm_denied)
+                        self.assertEqual(len(kbs), 1)
+                        self.assertEqual(kbs[0].name, "USB Keyboard")
+                        self.assertTrue(kbs[0].is_external)
 
     def test_touchpad_never_classified_as_external(self):
         self.assertFalse(_is_external_device("ELAN1200:00 Touchpad", 0x03))
@@ -189,7 +207,7 @@ class TestDevicesAndOnboarding(unittest.TestCase):
                             with patch("btplay.onboarding.discover_keyboards", return_value=(fake_kbs, False)):
                                 with patch("btplay.onboarding.discover_mice", return_value=(fake_mice, False)):
                                     with patch("btplay.onboarding.is_gamepad_bluez_configured", return_value=True):
-                                        with patch("builtins.input", side_effect=["3", "1", "1"]):
+                                        with patch("builtins.input", side_effect=["4", "1", "1"]):
                                             out = io.StringIO()
                                             with redirect_stdout(out):
                                                 saved = run_init_wizard()

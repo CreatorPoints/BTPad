@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BTPlay
+GenericName=Bluetooth HID Controller
+Comment=Turn your Linux keyboard and mouse into a Bluetooth Gamepad or Keyboard+Mouse
+Exec=/usr/local/bin/btplay gui
+Icon=btplay
+Terminal=false
+Categories=Game;Utility;
+Keywords=bluetooth;gamepad;hid;keyboard;mouse;scrcpy;
+StartupNotify=true

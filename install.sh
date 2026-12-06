@@ -4,6 +4,8 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="/usr/local/lib/btplay"
 BIN_PATH="/usr/local/bin/btplay"
+DESKTOP_PATH="/usr/local/share/applications/btplay.desktop"
+ICON_PATH="/usr/local/share/icons/hicolor/scalable/apps/btplay.svg"
 SCRCPY_LIB_DIR="/usr/local/lib/scrcpy"
 SCRCPY_BIN_PATH="/usr/local/bin/scrcpy"
 SCRCPY_VERSION="5.0.1"
@@ -22,10 +24,10 @@ usage() {
     cat <<'EOF'
 Usage: ./install.sh [--dev | --uninstall] [--no-scrcpy]
 
-  (default)     Install system dependencies, scrcpy v5.0.1 (x86_64), and btplay
+  (default)     Install system dependencies, scrcpy v5.0.1 (x86_64), and btplay desktop app
   --dev         Link /usr/local/bin/btplay directly to this repository
   --no-scrcpy   Skip installing/upgrading scrcpy for USB display + audio
-  --uninstall   Remove /usr/local/bin/btplay and installed libraries
+  --uninstall   Remove /usr/local/bin/btplay, desktop entry, and installed libraries
 EOF
 }
 
@@ -54,7 +56,7 @@ for arg in "$@"; do
 done
 
 if [[ "${MODE}" == "uninstall" ]]; then
-    run_root rm -f "${BIN_PATH}" "${SCRCPY_BIN_PATH}"
+    run_root rm -f "${BIN_PATH}" "${SCRCPY_BIN_PATH}" "${DESKTOP_PATH}" "${ICON_PATH}"
     run_root rm -rf "${LIB_DIR}" "${SCRCPY_LIB_DIR}"
     echo "Removed btplay from ${BIN_PATH}"
     exit 0
@@ -140,5 +142,20 @@ EOF
 run_root install -m 755 "${TMP_BIN}" "${BIN_PATH}"
 rm -f "${TMP_BIN}"
 
-echo "Installed btplay to ${BIN_PATH}"
-echo "Run 'sudo btplay init' to configure your preset and devices, then 'sudo btplay start'."
+if [[ -f "${REPO_DIR}/assets/btplay.desktop" ]]; then
+    run_root mkdir -p "$(dirname "${DESKTOP_PATH}")"
+    run_root install -m 644 "${REPO_DIR}/assets/btplay.desktop" "${DESKTOP_PATH}"
+fi
+if [[ -f "${REPO_DIR}/assets/btplay.svg" ]]; then
+    run_root mkdir -p "$(dirname "${ICON_PATH}")"
+    run_root install -m 644 "${REPO_DIR}/assets/btplay.svg" "${ICON_PATH}"
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    run_root update-desktop-database /usr/local/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    run_root gtk-update-icon-cache -q /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+
+echo "Installed btplay to ${BIN_PATH} (desktop launcher: BTPlay)"
+echo "Launch the app from your Applications menu, run 'btplay gui', or use 'sudo btplay start'."
