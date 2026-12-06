@@ -1,0 +1,60 @@
+name: Build and Release BTPlay
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-dbus python3-gi python3-evdev gir1.2-gtk-3.0
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android API 34 and build-tools 34.0.0
+        run: yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - name: Build signed companion APK
+        run: ./android/build-apk.sh
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: btplay-companion-apk
+          path: android/dist/btplay-companion.apk
+
+  release:
+    needs: [test-python, build-android-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: btplay-companion-apk
+          path: release-assets
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/btplay-companion.apk
+          generate_release_notes: true

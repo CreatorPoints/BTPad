@@ -56,6 +56,50 @@ class TestGuiHelpers(unittest.TestCase):
                 ],
             )
 
+    def test_build_start_command_companion_mode(self):
+        with patch("btplay.gui._resolve_cli_exec", return_value=["/usr/local/bin/btplay"]):
+            cmd = gui._build_start_command(
+                preset="minecraft",
+                kbd_path="/dev/input/event6",
+                mouse_path="/dev/input/event5",
+                grab=True,
+                auto_setup=True,
+                display_enabled=True,
+                screen_off=True,
+                audio=True,
+                fullscreen=True,
+                max_fps="",
+                bit_rate="",
+                serial="",
+                display_source="companion",
+                companion_code="482910",
+                companion_target="192.168.1.44:42111",
+                tuning="wifi_24ghz",
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "/usr/local/bin/btplay",
+                    "start",
+                    "--preset",
+                    "minecraft",
+                    "--stdin-stop",
+                    "--device",
+                    "/dev/input/event6",
+                    "--mouse",
+                    "/dev/input/event5",
+                    "--auto-setup",
+                    "--companion",
+                    "--code",
+                    "482910",
+                    "--target",
+                    "192.168.1.44:42111",
+                    "--fullscreen",
+                    "--tuning",
+                    "wifi_24ghz",
+                ],
+            )
+
     def test_wrap_privileged_uses_pkexec_for_non_root(self):
         with patch("btplay.gui.os.geteuid", return_value=1000):
             with patch("btplay.gui.shutil.which", return_value="/usr/bin/pkexec"):

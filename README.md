@@ -106,7 +106,18 @@ sudo btplay start --preset minecraft --display
 sudo btplay start --preset efootball --display --fullscreen
 ```
 
-### USB & Wi-Fi Display + Audio Mirroring
+### Android Companion App (Zero Developer Options)
+
+Prefer not to turn on Android Developer Options? Install **`btplay-companion.apk`** from the [GitHub Releases](https://github.com/CreatorPoints/BTPlay/releases) page (built automatically by GitHub Actions, or locally via `./android/build-apk.sh`):
+
+1. Open **BTPlay Companion** on your Android phone and tap **Start Companion Stream** — it displays a random **6-digit code** and broadcasts on local Wi-Fi via mDNS.
+2. On your PC in `btplay gui`, pick **BTPlay Companion App (6-digit code)** under Mirror Mode, click **Find Phone** (or leave IP blank for auto mDNS), enter the **6-digit code**, and click **Start**.
+3. Pair Bluetooth once using **Pair / Connect Bluetooth Input** in the Android app to connect to `Default BTPlay`, `eFootball BTPlay`, or `Minecraft BTPlay`.
+
+> [!NOTE]
+> The Companion App authenticates over TLS with mutual HMAC-SHA256 bound to the 6-digit code (`MediaProjection` video + Android 10+ `AudioPlaybackCapture` audio). For turning the physical phone screen completely off (`--turn-screen-off`), use **ADB / scrcpy** mode below.
+
+### USB & Wi-Fi Display + Audio Mirroring (`scrcpy`)
 
 No free USB port for your phone? **BTPlay** automatically falls back from **USB** to **Wi-Fi Wireless Debugging** and tunes `scrcpy` for your Wi-Fi band:
 
@@ -160,6 +171,7 @@ No free USB port for your phone? **BTPlay** automatically falls back from **USB*
 | `sudo btplay init` | Interactive setup wizard (preset, keyboard, mouse, BlueZ check) |
 | `sudo btplay start [options]` | Start the Bluetooth HID server (and optional `--display` USB mirror) |
 | `btplay display [options]` | Standalone USB/Wi-Fi screen & audio mirror with phone screen off |
+| `btplay companion [options]` | Receive encrypted screen & game audio from BTPlay Companion app |
 | `btplay wifi status\|pair\|connect\|tcpip` | Pair or connect Android Wireless Debugging for cable-free display |
 | `btplay devices [--all]` | List detected keyboards and mice (`*` marks saved devices) |
 | `btplay presets list` | List built-in presets and custom profiles |
@@ -193,6 +205,9 @@ No free USB port for your phone? **BTPlay** automatically falls back from **USB*
 - `--max-size <N>` — Cap max display resolution dimension (e.g. `1024`, `1280`, `1920`)
 - `--video-codec <codec>` — Select video codec (`h264`, `h265`)
 - `--wifi <ip[:port]>` — Android Wi-Fi ADB target for wireless fallback
+- `--companion` — Receive screen & audio from BTPlay Companion Android app
+- `--code <6digits>` — 6-digit pairing code shown on BTPlay Companion
+- `--target <ip:port>` — BTPlay Companion IP:Port (auto-discovered via mDNS if omitted)
 - `--tuning <profile>` — Display profile (`auto`, `usb`, `wifi_5ghz`, `wifi_24ghz`)
 - `--serial <id>` — Target a specific ADB device serial
 

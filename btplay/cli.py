@@ -22,6 +22,7 @@ from btplay.config import (
     save_config,
     save_custom_profile,
 )
+from btplay.companion import CompanionMirror, discover_companion_devices
 from btplay.deps import ensure_dependencies
 from btplay.display import (
     DisplayMirror,
@@ -209,7 +210,23 @@ def _cmd_start(args):
     )
 
     mirror = None
-    if args.display:
+    if args.companion:
+        code = args.code or (
+            getpass.getpass("Enter 6-digit BTPlay Companion code: ")
+            if sys.stdin.isatty()
+            else None
+        )
+        if not code:
+            raise ValueError("6-digit --code is required with --companion")
+        mirror = CompanionMirror(
+            code=code,
+            target=args.target or cfg.get("companion_target") or None,
+            quality=args.tuning or cfg.get("display_tuning") or "auto",
+            fullscreen=args.fullscreen,
+            audio=not args.no_audio,
+            on_log=print,
+        )
+    elif args.display:
         mirror = DisplayMirror(
             screen_off=not args.keep_screen_on,
             fullscreen=args.fullscreen,
@@ -481,6 +498,33 @@ def _cmd_display(args):
         mirror.stop()
 
 
+def _cmd_companion(args):
+    if args.discover:
+        devices = discover_companion_devices()
+        if not devices:
+            print("No BTPlay Companion apps found on local Wi-Fi.")
+            return 0
+        for name, target in devices:
+            print(f"  {name} -> {target}")
+        return 0
+
+    cfg = load_config()
+    code = args.code or input("Enter 6-digit code shown on BTPlay Companion: ").strip()
+    mirror = CompanionMirror(
+        code=code,
+        target=args.target or cfg.get("companion_target") or None,
+        quality=args.quality,
+        fullscreen=args.fullscreen,
+        audio=not args.no_audio,
+        on_log=print,
+    )
+    mirror.start()
+    try:
+        return mirror.wait()
+    finally:
+        mirror.stop()
+
+
 def _cmd_wifi(args):
     cfg = load_config()
     if args.wifi_cmd == "status":
@@ -552,6 +596,9 @@ def build_parser():
     start_p.add_argument("--max-size", type=int, default=None, help="Cap USB/Wi-Fi display max resolution dimension (e.g. 1024, 1280, 1920)")
     start_p.add_argument("--video-codec", default=None, help="Video codec for display (h264, h265)")
     start_p.add_argument("--wifi", default=None, help="Android Wi-Fi ADB target (ip[:port]) for wireless fallback")
+    start_p.add_argument("--companion", action="store_true", help="Receive screen & audio from BTPlay Companion Android app")
+    start_p.add_argument("--code", default=None, help="6-digit pairing code shown on BTPlay Companion")
+    start_p.add_argument("--target", default=None, help="BTPlay Companion IP:Port (auto-discovered via mDNS if omitted)")
     start_p.add_argument("--tuning", choices=VALID_TUNING_PROFILES, default=None, help="Display quality/latency profile (auto, usb, wifi_5ghz, wifi_24ghz)")
     start_p.add_argument("--serial", default=None, help="Specific ADB device serial")
     start_p.add_argument("--stdin-stop", action="store_true", help=argparse.SUPPRESS)
@@ -608,6 +655,13 @@ def build_parser():
     bluez_sub.add_parser("restore", help="Restore BlueZ default configuration")
 
     subparsers.add_parser("doctor", help="Check dependencies, BlueZ status, and run HID self-test")
+    comp_p = subparsers.add_parser("companion", help="Receive screen & game audio from BTPlay Companion Android app")
+    comp_p.add_argument("--discover", action="store_true", help="Scan Wi-Fi for BTPlay Companion devices")
+    comp_p.add_argument("--target", default=None, help="Companion IP:Port (auto-discovered if omitted)")
+    comp_p.add_argument("--code", default=None, help="6-digit pairing code shown in BTPlay Companion")
+    comp_p.add_argument("--quality", choices=("auto", "24ghz", "5ghz"), default="auto", help="Wi-Fi stream quality preset")
+    comp_p.add_argument("--fullscreen", action="store_true", help="Start video window in fullscreen")
+    comp_p.add_argument("--no-audio", action="store_true", help="Disable audio playback")
     subparsers.add_parser("gui", help="Launch the BTPlay desktop app")
 
     return parser
@@ -639,6 +693,8 @@ def main(argv=None):
             return _cmd_display(args)
         if args.command == "wifi":
             return _cmd_wifi(args)
+        if args.command == "companion":
+            return _cmd_companion(args)
         if args.command == "gui":
             from btplay.gui import launch_gui
 

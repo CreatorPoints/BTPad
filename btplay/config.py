@@ -125,6 +125,8 @@ def load_config():
             "display_video_codec": "",
             "display_wifi_target": "",
             "display_tuning": "auto",
+            "display_source": "scrcpy",
+            "companion_target": "",
             "display_serial": "",
         }
     with open(path, "r", encoding="utf-8") as handle:
@@ -153,6 +155,8 @@ def load_config():
         "display_video_codec": str(data.get("display_video_codec") or ""),
         "display_wifi_target": str(data.get("display_wifi_target") or ""),
         "display_tuning": str(data.get("display_tuning") or "auto"),
+        "display_source": str(data.get("display_source") or "scrcpy"),
+        "companion_target": str(data.get("companion_target") or ""),
         "display_serial": str(data.get("display_serial") or ""),
     }
 
@@ -180,6 +184,8 @@ def save_config(cfg):
         "display_video_codec": str(cfg.get("display_video_codec") or ""),
         "display_wifi_target": str(cfg.get("display_wifi_target") or ""),
         "display_tuning": str(cfg.get("display_tuning") or "auto"),
+        "display_source": str(cfg.get("display_source") or "scrcpy"),
+        "companion_target": str(cfg.get("companion_target") or ""),
         "display_serial": str(cfg.get("display_serial") or ""),
     }
     _write_private_json(get_config_path(), payload)
