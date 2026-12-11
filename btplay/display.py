@@ -162,7 +162,10 @@ def build_scrcpy_command(
     if fullscreen:
         cmd.append("--fullscreen")
     if not control:
-        cmd.append("--no-control")
+        if screen_off and (version is None or version >= (2, 4)):
+            cmd.extend(["--keyboard=disabled", "--mouse=disabled", "--gamepad=disabled"])
+        else:
+            cmd.append("--no-control")
     if max_size is not None:
         if int(max_size) <= 0:
             raise ValueError("max-size must be positive")

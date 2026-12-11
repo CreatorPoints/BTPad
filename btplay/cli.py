@@ -170,11 +170,18 @@ def _cmd_start(args):
     _print_controls(keymap_cfg["bindings"], mode=mode)
 
     stop_requested = threading.Event()
+    capture_wanted = threading.Event()
+    if not args.standby:
+        capture_wanted.set()
+    state_changed = threading.Event()
     active_controller = {"ref": None}
     active_lock = threading.Lock()
     idle_kbd = KeyboardMouseState().to_keyboard_payload()
     idle_mouse = KeyboardMouseState().to_mouse_payload()
+    idle_kbd_packet = KeyboardMouseState().to_keyboard_packet()
+    idle_mouse_packet = KeyboardMouseState().to_mouse_packet(0, 0, 0)
     idle_gamepad = GamepadState().to_report_payload()
+    idle_gamepad_packet = GamepadState().to_interrupt_packet()
     latest_payload = {"kbd": idle_kbd, "gamepad": idle_gamepad}
 
     def get_report_cb(report_id=1):
@@ -185,6 +192,9 @@ def _cmd_start(args):
         return latest_payload["gamepad"]
 
     def on_disconnect():
+        if args.standby:
+            capture_wanted.clear()
+        state_changed.set()
         with active_lock:
             ctrl = active_controller["ref"]
             if ctrl is not None:
@@ -215,6 +225,8 @@ def _cmd_start(args):
 
     def handle_signal(_signum, _frame):
         stop_requested.set()
+        capture_wanted.clear()
+        state_changed.set()
         with active_lock:
             ctrl = active_controller["ref"]
             if ctrl is not None:
@@ -229,13 +241,27 @@ def _cmd_start(args):
     if args.stdin_stop:
         def _watch_stdin():
             try:
-                while True:
+                while not stop_requested.is_set():
                     line = sys.stdin.readline()
-                    if not line or line.strip().upper() == "STOP":
+                    if not line:
                         break
+                    cmd_str = line.strip().upper()
+                    if cmd_str == "STOP":
+                        break
+                    if cmd_str in ("CAPTURE", "START_INPUT", "RESUME"):
+                        capture_wanted.set()
+                        state_changed.set()
+                    elif cmd_str in ("RELEASE", "PAUSE", "STANDBY"):
+                        capture_wanted.clear()
+                        state_changed.set()
+                        with active_lock:
+                            ctrl = active_controller["ref"]
+                            if ctrl is not None:
+                                ctrl.stop()
             except OSError:
                 pass
-            handle_signal(signal.SIGTERM, None)
+            if not stop_requested.is_set():
+                handle_signal(signal.SIGTERM, None)
 
         threading.Thread(target=_watch_stdin, daemon=True).start()
 
@@ -254,53 +280,88 @@ def _cmd_start(args):
         if mirror is not None:
             mirror.start()
 
+        print("INPUT_STATE:WAITING")
         while not stop_requested.is_set():
-            peer = server.wait_for_connection()
-            if peer is None or stop_requested.is_set():
-                break
-            print(f"Device connected ({peer}). Input is now active as '{device_name}'.")
-            kbd_dev = resolve_keyboard_device(keymap_cfg, explicit_path=kbd_path)
-            if mode == "kbm":
-                mouse_dev = (
-                    resolve_mouse_device(keymap_cfg, explicit_path=mouse_path)
-                    if mouse_path
-                    else None
+            if not server.is_connected():
+                peer = server.wait_for_connection()
+                if peer is None or stop_requested.is_set():
+                    break
+                if args.standby and not capture_wanted.is_set():
+                    print("INPUT_STATE:STANDBY")
+                    print(
+                        f"Device connected ({peer}) in Standby. Keyboard & mouse stay on PC until you start input."
+                    )
+                else:
+                    capture_wanted.set()
+
+            while not stop_requested.is_set() and server.is_connected():
+                if not capture_wanted.is_set():
+                    state_changed.wait(timeout=0.5)
+                    state_changed.clear()
+                    continue
+
+                print("INPUT_STATE:ACTIVE")
+                print(
+                    f"Input -> Phone active as '{device_name}'. Press Pause or RightCtrl+Esc (or click 'Pause Input -> PC') to release."
                 )
-                controller = KbmController(kbd_dev, mouse_device=mouse_dev, grab=grab_enabled)
-                with active_lock:
-                    active_controller["ref"] = controller
-
-                def on_kbm_packet(state, packet):
-                    if packet[1] == 0x01:
-                        latest_payload["kbd"] = state.to_keyboard_payload()
-                    return server.send_report(packet)
-
-                gc.collect()
-                try:
-                    controller.run(on_kbm_packet)
-                finally:
+                kbd_dev = resolve_keyboard_device(keymap_cfg, explicit_path=kbd_path)
+                if mode == "kbm":
+                    mouse_dev = (
+                        resolve_mouse_device(keymap_cfg, explicit_path=mouse_path)
+                        if mouse_path
+                        else None
+                    )
+                    controller = KbmController(kbd_dev, mouse_device=mouse_dev, grab=grab_enabled)
                     with active_lock:
-                        active_controller["ref"] = None
-                    latest_payload["kbd"] = idle_kbd
-                    print("Keyboard and mouse released.")
-            else:
-                controller = KeyboardController(kbd_dev, keymap_cfg["code_map"], grab=grab_enabled)
-                with active_lock:
-                    active_controller["ref"] = controller
+                        active_controller["ref"] = controller
 
-                def on_state_change(state, packet, _actions):
-                    latest_payload["gamepad"] = state.to_report_payload()
-                    if not server.send_report(packet):
-                        controller.stop()
+                    def on_kbm_packet(state, packet):
+                        if packet[1] == 0x01:
+                            latest_payload["kbd"] = state.to_keyboard_payload()
+                        return server.send_report(packet)
 
-                gc.collect()
-                try:
-                    controller.run(on_state_change)
-                finally:
+                    gc.collect()
+                    try:
+                        controller.run(on_kbm_packet)
+                    finally:
+                        with active_lock:
+                            active_controller["ref"] = None
+                        latest_payload["kbd"] = idle_kbd
+                        if server.is_connected():
+                            server.send_report(idle_kbd_packet)
+                            server.send_report(idle_mouse_packet)
+                        print("Keyboard and mouse released.")
+                else:
+                    controller = KeyboardController(kbd_dev, keymap_cfg["code_map"], grab=grab_enabled)
                     with active_lock:
-                        active_controller["ref"] = None
-                    latest_payload["gamepad"] = idle_gamepad
-                    print("Keyboard released.")
+                        active_controller["ref"] = controller
+
+                    def on_state_change(state, packet, _actions):
+                        latest_payload["gamepad"] = state.to_report_payload()
+                        if not server.send_report(packet):
+                            controller.stop()
+
+                    gc.collect()
+                    try:
+                        controller.run(on_state_change)
+                    finally:
+                        with active_lock:
+                            active_controller["ref"] = None
+                        latest_payload["gamepad"] = idle_gamepad
+                        if server.is_connected():
+                            server.send_report(idle_gamepad_packet)
+                        print("Keyboard released.")
+
+                if stop_requested.is_set():
+                    break
+                if not server.is_connected():
+                    if args.standby:
+                        capture_wanted.clear()
+                    print("INPUT_STATE:WAITING")
+                    break
+                capture_wanted.clear()
+                print("INPUT_STATE:STANDBY")
+                print("Keyboard & mouse returned to PC (Standby — Bluetooth still connected).")
     finally:
         if mirror is not None:
             mirror.stop()
@@ -496,6 +557,7 @@ def build_parser():
     start_p.add_argument("-k", "--keymap", default=None, help="Path to a custom JSON keymap file")
     start_p.add_argument("-n", "--name", default=None, help="Advertised Bluetooth device name")
     start_p.add_argument("--no-grab", action="store_true", help="Do not exclusively grab input events")
+    start_p.add_argument("--standby", action="store_true", help="Wait in standby on BT connect until input capture is started")
     start_p.add_argument("--auto-setup", action="store_true", help="Configure BlueZ without prompting")
     start_p.add_argument("--fresh", action="store_true", help="Remove stale paired phone bonds before advertising")
     start_p.add_argument("--no-install-deps", action="store_true", help="Skip automatic dependency installation")

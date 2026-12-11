@@ -223,6 +223,28 @@ class TestDevicesAndOnboarding(unittest.TestCase):
         self.assertEqual(len(mouse_packets), 1)
         self.assertEqual(mouse_packets[0], bytes([0xA1, 0x02, 0x00, 12, 251, 0]))
 
+    def test_pause_and_right_ctrl_esc_release_controllers(self):
+        kbd = _FakePipeDevice([
+            _ev(ecodes.EV_KEY, ecodes.KEY_PAUSE, 1),
+            _ev(ecodes.EV_SYN, ecodes.SYN_REPORT, 0),
+        ])
+        gp_ctrl = KeyboardController(kbd, {ecodes.KEY_W: "LS_UP"}, grab=True)
+        kbd.signal_ready()
+        gp_ctrl.run(lambda *_args: None)
+        self.assertTrue(kbd.closed)
+        self.assertFalse(kbd.grabbed)
+
+        kbm_kbd = _FakePipeDevice([
+            _ev(ecodes.EV_KEY, ecodes.KEY_RIGHTCTRL, 1),
+            _ev(ecodes.EV_KEY, ecodes.KEY_ESC, 1),
+            _ev(ecodes.EV_SYN, ecodes.SYN_REPORT, 0),
+        ])
+        kbm_ctrl = KbmController(kbm_kbd, mouse_device=None, grab=True)
+        kbm_kbd.signal_ready()
+        kbm_ctrl.run(lambda *_args: True)
+        self.assertTrue(kbm_kbd.closed)
+        self.assertFalse(kbm_kbd.grabbed)
+
     def test_init_wizard_saves_minecraft_keyboard_and_mouse(self):
         fake_kbs = [
             KeyboardInfo(

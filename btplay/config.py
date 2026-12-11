@@ -6,6 +6,7 @@ from btplay.input_reader import parse_keymap_data
 from btplay.presets import PRESETS, default_bt_name, get_preset
 
 PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+VALID_SESSION_MODES = ("bt_only", "screen_only", "bt_and_screen")
 
 
 def validate_profile_name(name):
@@ -116,6 +117,8 @@ def load_config():
             "grab": True,
             "auto_setup": True,
             "display_enabled": False,
+            "session_mode": "bt_only",
+            "standby_on_connect": True,
             "display_screen_off": True,
             "display_audio": True,
             "display_fullscreen": False,
@@ -130,6 +133,10 @@ def load_config():
     if not isinstance(data, dict):
         raise ValueError(f"Invalid configuration format in {path}")
     preset = str(data.get("preset") or "default")
+    display_enabled = bool(data.get("display_enabled", False))
+    session_mode = str(data.get("session_mode") or ("bt_and_screen" if display_enabled else "bt_only"))
+    if session_mode not in VALID_SESSION_MODES:
+        session_mode = "bt_only"
     return {
         "preset": preset,
         "device_name": str(data.get("device_name") or default_bt_name(preset)),
@@ -141,7 +148,9 @@ def load_config():
         "mouse_path": str(data.get("mouse_path") or ""),
         "grab": bool(data.get("grab", True)),
         "auto_setup": bool(data.get("auto_setup", True)),
-        "display_enabled": bool(data.get("display_enabled", False)),
+        "display_enabled": display_enabled,
+        "session_mode": session_mode,
+        "standby_on_connect": bool(data.get("standby_on_connect", True)),
         "display_screen_off": bool(data.get("display_screen_off", True)),
         "display_audio": bool(data.get("display_audio", True)),
         "display_fullscreen": bool(data.get("display_fullscreen", False)),
@@ -155,6 +164,13 @@ def load_config():
 
 def save_config(cfg):
     preset = str(cfg.get("preset") or "default")
+    session_mode = str(
+        cfg.get("session_mode")
+        or ("bt_and_screen" if bool(cfg.get("display_enabled", False)) else "bt_only")
+    )
+    if session_mode not in VALID_SESSION_MODES:
+        session_mode = "bt_only"
+    display_enabled = bool(cfg.get("display_enabled", session_mode != "bt_only"))
     payload = {
         "preset": preset,
         "device_name": str(cfg.get("device_name") or default_bt_name(preset)),
@@ -166,7 +182,9 @@ def save_config(cfg):
         "mouse_path": str(cfg.get("mouse_path") or ""),
         "grab": bool(cfg.get("grab", True)),
         "auto_setup": bool(cfg.get("auto_setup", True)),
-        "display_enabled": bool(cfg.get("display_enabled", False)),
+        "display_enabled": display_enabled,
+        "session_mode": session_mode,
+        "standby_on_connect": bool(cfg.get("standby_on_connect", True)),
         "display_screen_off": bool(cfg.get("display_screen_off", True)),
         "display_audio": bool(cfg.get("display_audio", True)),
         "display_fullscreen": bool(cfg.get("display_fullscreen", False)),

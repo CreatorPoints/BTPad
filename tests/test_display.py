@@ -10,7 +10,7 @@ class TestDisplayMirror(unittest.TestCase):
     def test_build_scrcpy_command_defaults_and_options(self):
         cmd = display.build_scrcpy_command(
             "/usr/local/bin/scrcpy",
-            version=(3, 1),
+            version=(5, 0),
         )
         self.assertEqual(
             cmd,
@@ -20,7 +20,9 @@ class TestDisplayMirror(unittest.TestCase):
                 "--window-title",
                 "BTPlay Display",
                 "--turn-screen-off",
-                "--no-control",
+                "--keyboard=disabled",
+                "--mouse=disabled",
+                "--gamepad=disabled",
                 "--video-buffer",
                 "0",
                 "--audio-buffer",
@@ -28,9 +30,18 @@ class TestDisplayMirror(unittest.TestCase):
             ],
         )
 
+        read_only_screen_on = display.build_scrcpy_command(
+            "/usr/local/bin/scrcpy",
+            version=(5, 0),
+            screen_off=False,
+            control=False,
+        )
+        self.assertIn("--no-control", read_only_screen_on)
+        self.assertNotIn("--turn-screen-off", read_only_screen_on)
+
         custom_cmd = display.build_scrcpy_command(
             "/usr/local/bin/scrcpy",
-            version=(3, 1),
+            version=(5, 0),
             screen_off=False,
             fullscreen=True,
             audio=False,

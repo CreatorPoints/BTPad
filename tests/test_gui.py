@@ -5,7 +5,7 @@ from btplay.cli import main
 
 
 class TestGuiHelpers(unittest.TestCase):
-    def test_build_start_command_with_display_and_devices(self):
+    def test_build_start_command_bt_and_screen_with_standby(self):
         with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
             cmd = gui._build_start_command(
                 preset="kbm",
@@ -22,6 +22,8 @@ class TestGuiHelpers(unittest.TestCase):
                 display_max_size=1280,
                 display_video_codec="h264",
                 display_serial="XYZ123",
+                session_mode="bt_and_screen",
+                standby=True,
             )
             self.assertEqual(
                 cmd,
@@ -35,6 +37,7 @@ class TestGuiHelpers(unittest.TestCase):
                     "/dev/input/event6",
                     "--mouse",
                     "/dev/input/event5",
+                    "--standby",
                     "--auto-setup",
                     "--display",
                     "--max-fps",
@@ -50,17 +53,12 @@ class TestGuiHelpers(unittest.TestCase):
                 ],
             )
 
-    def test_build_start_command_uncapped_fps_and_no_audio(self):
+    def test_build_start_command_screen_only_mode(self):
         with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
-            cmd = gui._build_start_command(
-                preset="minecraft",
-                keyboard="/dev/input/event6",
-                mouse="/dev/input/event5",
-                grab=False,
-                auto_setup=False,
-                display_enabled=True,
+            cmd_screen_on = gui._build_start_command(
+                session_mode="screen_only",
                 display_screen_off=False,
-                display_audio=False,
+                display_audio=True,
                 display_fullscreen=True,
                 display_max_fps=0,
                 display_bit_rate="12M",
@@ -68,26 +66,37 @@ class TestGuiHelpers(unittest.TestCase):
                 display_video_codec="h265",
             )
             self.assertEqual(
-                cmd,
+                cmd_screen_on,
                 [
                     "/usr/local/bin/btplay",
-                    "start",
-                    "--preset",
-                    "minecraft",
-                    "--stdin-stop",
-                    "--device",
-                    "/dev/input/event6",
-                    "--mouse",
-                    "/dev/input/event5",
-                    "--no-grab",
-                    "--display",
+                    "display",
+                    "--control",
                     "--keep-screen-on",
-                    "--no-audio",
                     "--fullscreen",
                     "--bit-rate",
                     "12M",
                     "--video-codec",
                     "h265",
+                ],
+            )
+
+            cmd_screen_off = gui._build_start_command(
+                session_mode="screen_only",
+                display_screen_off=True,
+                display_audio=False,
+            )
+            self.assertEqual(
+                cmd_screen_off,
+                [
+                    "/usr/local/bin/btplay",
+                    "display",
+                    "--no-audio",
+                    "--max-fps",
+                    "60",
+                    "--bit-rate",
+                    "8M",
+                    "--video-codec",
+                    "h264",
                 ],
             )
 
@@ -97,7 +106,8 @@ class TestGuiHelpers(unittest.TestCase):
                 preset="efootball",
                 grab=True,
                 auto_setup=True,
-                display_enabled=False,
+                session_mode="bt_only",
+                standby=True,
             )
             self.assertEqual(
                 cmd,
@@ -107,6 +117,7 @@ class TestGuiHelpers(unittest.TestCase):
                     "--preset",
                     "efootball",
                     "--stdin-stop",
+                    "--standby",
                     "--auto-setup",
                 ],
             )

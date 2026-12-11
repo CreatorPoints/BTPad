@@ -242,6 +242,10 @@ class KeyboardController(_BaseInputController):
         ev_key = ecodes.EV_KEY
         ev_syn = ecodes.EV_SYN
         syn_report = ecodes.SYN_REPORT
+        key_pause = ecodes.KEY_PAUSE
+        key_esc = ecodes.KEY_ESC
+        key_rctrl = ecodes.KEY_RIGHTCTRL
+        right_ctrl_held = False
 
         def flush_gamepad():
             nonlocal last_packet
@@ -267,9 +271,13 @@ class KeyboardController(_BaseInputController):
                         etype = event.type
                         if etype == ev_key:
                             val = event.value
+                            code = event.code
+                            if code == key_rctrl and val in (0, 1):
+                                right_ctrl_held = val == 1
+                            if val == 1 and (code == key_pause or (code == key_esc and right_ctrl_held)):
+                                return
                             if val not in (0, 1):
                                 continue
-                            code = event.code
                             if code not in code_map:
                                 continue
                             if val == 1:
@@ -398,6 +406,14 @@ class KbmController(_BaseInputController):
                                 if val not in (0, 1):
                                     continue
                                 code = event.code
+                                if val == 1 and (
+                                    code == ecodes.KEY_PAUSE
+                                    or (
+                                        code == ecodes.KEY_ESC
+                                        and ecodes.KEY_RIGHTCTRL in self.pressed_modifiers
+                                    )
+                                ):
+                                    return
                                 if code in mod_map:
                                     if val == 1:
                                         if code not in self.pressed_modifiers:

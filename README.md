@@ -78,10 +78,10 @@ Open **BTPlay** from your Linux Applications menu, or run:
 btplay gui
 ```
 
-1. Select a **Game Profile** (`Default Gamepad`, `Default Keyboard & Mouse`, `eFootball Gamepad`, or `Minecraft Keyboard & Mouse`).
-2. Pick your external keyboard, mouse (for `kbm` profiles), and toggle **USB Screen & Audio** if you want to mirror via USB cable.
-3. Click **Start BTPlay** and authorize via the PolicyKit prompt.
-4. On your phone, open **Bluetooth Settings** and pair/connect to **`Default BTPlay`**, **`KBM BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`**.
+1. Choose your mode at the top: **BT Only**, **Mobile Screen**, or **BT + Mobile Screen**.
+2. Leave **Standby on BT pair** checked if you want Bluetooth to pair without immediately locking your keyboard/mouse to the phone.
+3. Click **Start BT Only** / **Start BT + Screen** / **Start Mobile Screen**.
+4. Once Bluetooth connects, click **Send Input -> Phone** whenever you are ready to type/play on the phone (and click **Pause Input -> PC** or press `Pause` or `RightCtrl+Esc` anytime to return input to your PC).
 
 > [!NOTE]
 > If you previously paired your PC under a different profile (for example switching between Gamepad and Keyboard+Mouse, or from a stock laptop Bluetooth pairing), unpair/forget it on the phone first—or click **Reset Pairings** (`sudo btplay bluez forget`)—so Android refreshes the HID descriptor.
@@ -166,6 +166,7 @@ sudo btplay start --preset efootball --display --fullscreen
 - `-k, --keymap <file>` — Load a custom JSON keymap file directly
 - `-n, --name <name>` — Override advertised Bluetooth device name
 - `--no-grab` — Do not exclusively grab input devices
+- `--standby` — Wait in standby on BT connect until input capture is started
 - `--auto-setup` — Configure BlueZ `--noplugin=input` without prompting
 - `--fresh` — Remove stale paired phone bonds before advertising
 - `--no-install-deps` — Skip automatic system dependency checks
