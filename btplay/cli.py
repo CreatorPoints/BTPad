@@ -4,6 +4,7 @@ import json
 import os
 import resource
 import signal
+import subprocess
 import sys
 import threading
 from btplay import __version__
@@ -20,6 +21,7 @@ from btplay.config import (
     resolve_keymap,
     save_config,
     save_custom_profile,
+    validate_profile_name,
 )
 from btplay.deps import ensure_dependencies
 from btplay.display import DisplayMirror
@@ -541,6 +543,177 @@ def _cmd_display(args):
         mirror.stop()
 
 
+def _emit_worker_line(line):
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def _cmd_worker():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if os.geteuid() != 0:
+        print("Root privileges required for worker.", file=sys.stderr)
+        return 1
+
+    from btplay.bt_hid import remove_bonded_devices
+    from btplay.devices import validate_device_path
+
+    pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    child_env = os.environ.copy()
+    existing_pp = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = f"{pkg_root}:{existing_pp}" if existing_pp else pkg_root
+
+    active_proc = None
+    proc_lock = threading.Lock()
+
+    def stop_active_proc():
+        nonlocal active_proc
+        with proc_lock:
+            proc = active_proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.write("STOP\n")
+                proc.stdin.flush()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def stream_child(proc):
+        nonlocal active_proc
+        rc = 1
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            rc = proc.wait()
+        except Exception as exc:
+            _emit_worker_line(f"Worker child error: {exc}")
+        finally:
+            with proc_lock:
+                if active_proc is proc:
+                    active_proc = None
+            _emit_worker_line(f"WORKER_EVENT:SESSION_DONE:{rc}")
+
+    _emit_worker_line("WORKER_EVENT:READY")
+    try:
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                _emit_worker_line("WORKER_EVENT:TASK_DONE:1")
+                continue
+            if not isinstance(req, dict):
+                _emit_worker_line("WORKER_EVENT:TASK_DONE:1")
+                continue
+            cmd = req.get("cmd")
+
+            if cmd == "quit":
+                break
+            if cmd in ("capture", "release", "stop_session"):
+                with proc_lock:
+                    proc = active_proc
+                if proc is not None and proc.poll() is None and proc.stdin is not None:
+                    token = {
+                        "capture": "CAPTURE\n",
+                        "release": "RELEASE\n",
+                        "stop_session": "STOP\n",
+                    }[cmd]
+                    try:
+                        proc.stdin.write(token)
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                continue
+            if cmd in ("bluez_setup", "bluez_restore", "bluez_forget"):
+                with proc_lock:
+                    busy = active_proc is not None and active_proc.poll() is None
+                if busy:
+                    _emit_worker_line("Cannot change BlueZ while session is running.")
+                    _emit_worker_line("WORKER_EVENT:TASK_DONE:1")
+                    continue
+                rc = 0
+                try:
+                    if cmd == "bluez_setup":
+                        enable_gamepad_mode()
+                        _emit_worker_line("BlueZ configured for BTPlay HID mode (--noplugin=input).")
+                    elif cmd == "bluez_restore":
+                        restore_normal_mode()
+                        _emit_worker_line("Restored BlueZ default configuration.")
+                    else:
+                        removed = remove_bonded_devices()
+                        if removed:
+                            _emit_worker_line(f"Removed Bluetooth pairings: {', '.join(removed)}")
+                        else:
+                            _emit_worker_line("No paired phone devices found to remove.")
+                except Exception as exc:
+                    _emit_worker_line(f"Error: {exc}")
+                    rc = 1
+                _emit_worker_line(f"WORKER_EVENT:TASK_DONE:{rc}")
+                continue
+            if cmd == "start":
+                with proc_lock:
+                    busy = active_proc is not None and active_proc.poll() is None
+                if busy:
+                    _emit_worker_line("Session already running.")
+                    continue
+                try:
+                    preset = validate_profile_name(str(req.get("preset") or "default"))
+                    child_cmd = [
+                        sys.executable,
+                        "-m",
+                        "btplay",
+                        "start",
+                        "--preset",
+                        preset,
+                        "--stdin-stop",
+                        "--auto-setup",
+                    ]
+                    dev = req.get("device")
+                    if dev:
+                        child_cmd.extend(["--device", validate_device_path(str(dev))])
+                    mouse = req.get("mouse")
+                    if mouse:
+                        child_cmd.extend(["--mouse", validate_device_path(str(mouse))])
+                    if not bool(req.get("grab", True)):
+                        child_cmd.append("--no-grab")
+                    if bool(req.get("standby", True)):
+                        child_cmd.append("--standby")
+                    proc = subprocess.Popen(
+                        child_cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                        env=child_env,
+                    )
+                    with proc_lock:
+                        active_proc = proc
+                    threading.Thread(target=stream_child, args=(proc,), daemon=True).start()
+                except Exception as exc:
+                    _emit_worker_line(f"Failed to start BT session: {exc}")
+                    _emit_worker_line("WORKER_EVENT:SESSION_DONE:1")
+                continue
+    finally:
+        stop_active_proc()
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="btplay",
@@ -614,6 +787,7 @@ def build_parser():
 
     subparsers.add_parser("doctor", help="Check dependencies, BlueZ status, and run HID self-test")
     subparsers.add_parser("gui", help="Launch the BTPlay desktop app")
+    subparsers.add_parser("_worker", help=argparse.SUPPRESS)
 
     return parser
 
@@ -646,6 +820,8 @@ def main(argv=None):
             from btplay.gui import launch_gui
 
             return launch_gui()
+        if args.command == "_worker":
+            return _cmd_worker()
     except KeyboardInterrupt:
         print("\nInterrupted.")
         return 130

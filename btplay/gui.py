@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -106,10 +107,6 @@ window {
     font-family: monospace;
     font-size: 0.9em;
 }
-button.mode-btn {
-    padding: 6px 14px;
-    font-weight: 600;
-}
 button.start-btn {
     border-radius: 8px;
     padding: 8px 18px;
@@ -168,13 +165,7 @@ def _append_display_flags(
         cmd.extend(["--serial", str(display_serial)])
 
 
-def _build_start_command(
-    preset="default",
-    keyboard=None,
-    mouse=None,
-    grab=True,
-    auto_setup=True,
-    display_enabled=False,
+def _build_display_command(
     display_screen_off=True,
     display_audio=True,
     display_fullscreen=False,
@@ -183,27 +174,32 @@ def _build_start_command(
     display_max_size=0,
     display_video_codec="h264",
     display_serial=None,
-    session_mode=None,
-    standby=False,
 ):
-    resolved_mode = session_mode or ("bt_and_screen" if display_enabled else "bt_only")
-    if resolved_mode == "screen_only":
-        cmd = _cli_executable() + ["display"]
-        if not display_screen_off:
-            cmd.append("--control")
-        _append_display_flags(
-            cmd,
-            display_screen_off=display_screen_off,
-            display_audio=display_audio,
-            display_fullscreen=display_fullscreen,
-            display_max_fps=display_max_fps,
-            display_bit_rate=display_bit_rate,
-            display_max_size=display_max_size,
-            display_video_codec=display_video_codec,
-            display_serial=display_serial,
-        )
-        return cmd
+    cmd = _cli_executable() + ["display"]
+    if not display_screen_off:
+        cmd.append("--control")
+    _append_display_flags(
+        cmd,
+        display_screen_off=display_screen_off,
+        display_audio=display_audio,
+        display_fullscreen=display_fullscreen,
+        display_max_fps=display_max_fps,
+        display_bit_rate=display_bit_rate,
+        display_max_size=display_max_size,
+        display_video_codec=display_video_codec,
+        display_serial=display_serial,
+    )
+    return cmd
 
+
+def _build_start_command(
+    preset="default",
+    keyboard=None,
+    mouse=None,
+    grab=True,
+    auto_setup=True,
+    standby=True,
+):
     cmd = _cli_executable() + [
         "start",
         "--preset",
@@ -220,19 +216,6 @@ def _build_start_command(
         cmd.append("--standby")
     if auto_setup:
         cmd.append("--auto-setup")
-    if resolved_mode == "bt_and_screen":
-        cmd.append("--display")
-        _append_display_flags(
-            cmd,
-            display_screen_off=display_screen_off,
-            display_audio=display_audio,
-            display_fullscreen=display_fullscreen,
-            display_max_fps=display_max_fps,
-            display_bit_rate=display_bit_rate,
-            display_max_size=display_max_size,
-            display_video_codec=display_video_codec,
-            display_serial=display_serial,
-        )
     return cmd
 
 
@@ -268,11 +251,14 @@ def _set_style_classes(widget, active_class, all_classes):
 class BTPlayWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="BTPlay")
-        self.set_default_size(960, 720)
+        self.set_default_size(960, 710)
         self.set_position(Gtk.WindowPosition.CENTER)
 
-        self._session_proc = None
-        self._session_mode_running = None
+        self._worker_proc = None
+        self._worker_ready = False
+        self._pending_worker_action = None
+        self._bt_running = False
+        self._screen_proc = None
         self._input_state = "IDLE"
         self._busy_task = False
         self._refresh_inflight = False
@@ -282,7 +268,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._keyboard_entries = []
         self._mouse_entries = []
         self._preset_entries = []
-        self._mode_buttons = {}
 
         self._build_headerbar()
         self._build_ui()
@@ -295,7 +280,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.set_title("BTPlay")
-        header.set_subtitle("Bluetooth HID Input · USB Screen & Audio")
+        header.set_subtitle("Step 1: Connect Bluetooth · Step 2: Launch USB Screen or Send Input")
 
         self.status_pill = Gtk.Label(label="Checking...")
         self.status_pill.get_style_context().add_class("pill")
@@ -332,40 +317,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         root.pack_start(self._build_log_section(), True, True, 0)
 
     def _build_hero_card(self):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         card.get_style_context().add_class("hero-card")
-
-        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-
-        mode_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        mode_group.get_style_context().add_class("linked")
-        anchor = None
-        for mode_id, label in (
-            ("bt_only", "BT Only"),
-            ("screen_only", "Mobile Screen"),
-            ("bt_and_screen", "BT + Mobile Screen"),
-        ):
-            btn = Gtk.RadioButton.new_with_label_from_widget(anchor, label)
-            btn.set_mode(False)
-            btn.get_style_context().add_class("mode-btn")
-            btn.connect("toggled", self._on_mode_btn_toggled, mode_id)
-            mode_group.pack_start(btn, False, False, 0)
-            self._mode_buttons[mode_id] = btn
-            if anchor is None:
-                anchor = btn
-
-        top_bar.pack_start(mode_group, False, False, 0)
-
-        self.standby_check = Gtk.CheckButton(
-            label="Standby on BT pair (don't grab keyboard immediately)"
-        )
-        self.standby_check.set_active(True)
-        self.standby_check.connect("toggled", self._on_setting_changed)
-        top_bar.pack_start(self.standby_check, False, False, 8)
-
-        card.pack_start(top_bar, False, False, 0)
-
-        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
 
         preset_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         preset_col.set_hexpand(True)
@@ -393,7 +346,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self.profile_hint_label.set_ellipsize(Pango.EllipsizeMode.END)
         preset_col.pack_start(self.profile_hint_label, False, False, 0)
 
-        body.pack_start(preset_col, True, True, 0)
+        card.pack_start(preset_col, True, True, 0)
 
         action_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         action_col.set_valign(Gtk.Align.CENTER)
@@ -408,8 +361,8 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self.capture_btn.hide()
         btn_row.pack_start(self.capture_btn, False, False, 0)
 
-        self.start_btn = Gtk.Button(label="Start BTPlay")
-        self.start_btn.set_size_request(155, 42)
+        self.start_btn = Gtk.Button(label="Start BT")
+        self.start_btn.set_size_request(145, 42)
         self.start_btn.get_style_context().add_class("suggested-action")
         self.start_btn.get_style_context().add_class("start-btn")
         self.start_btn.connect("clicked", self._on_start_stop_clicked)
@@ -417,20 +370,19 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         action_col.pack_start(btn_row, False, False, 0)
 
-        self.session_hint_label = Gtk.Label(label="Ready to start")
+        self.session_hint_label = Gtk.Label(label="Step 1: Turn on Bluetooth first")
         self.session_hint_label.set_xalign(1)
         self.session_hint_label.get_style_context().add_class("dim-note")
         action_col.pack_start(self.session_hint_label, False, False, 0)
 
-        body.pack_end(action_col, False, False, 0)
-        card.pack_start(body, False, False, 0)
+        card.pack_end(action_col, False, False, 0)
         return card
 
     def _build_input_card(self):
         self.input_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.input_card.get_style_context().add_class("panel-card")
 
-        title = Gtk.Label(label="Bluetooth Input")
+        title = Gtk.Label(label="1. Bluetooth HID Input")
         title.get_style_context().add_class("card-title")
         title.set_xalign(0)
         self.input_card.pack_start(title, False, False, 0)
@@ -457,7 +409,16 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         self.input_card.pack_start(grid, False, False, 0)
 
-        self.grab_check = Gtk.CheckButton(label="Exclusive input capture (Pause or RightCtrl+Esc releases)")
+        self.standby_check = Gtk.CheckButton(
+            label="Wait in Standby on BT pair (don't grab keyboard right away)"
+        )
+        self.standby_check.set_active(True)
+        self.standby_check.connect("toggled", self._on_setting_changed)
+        self.input_card.pack_start(self.standby_check, False, False, 0)
+
+        self.grab_check = Gtk.CheckButton(
+            label="Exclusive input capture (Pause or RightCtrl+Esc releases)"
+        )
         self.grab_check.set_active(True)
         self.grab_check.connect("toggled", self._on_setting_changed)
         self.input_card.pack_start(self.grab_check, False, False, 0)
@@ -501,15 +462,23 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         title_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title = Gtk.Label(label="USB Screen & Audio")
+        title = Gtk.Label(label="2. USB Screen & Audio (After BT)")
         title.get_style_context().add_class("card-title")
         title.set_xalign(0)
-        self.display_subtitle = Gtk.Label(label="Low-latency mirror via scrcpy over USB")
+        self.display_subtitle = Gtk.Label(
+            label="Unlocks once Bluetooth is connected"
+        )
         self.display_subtitle.get_style_context().add_class("dim-note")
         self.display_subtitle.set_xalign(0)
         title_col.pack_start(title, False, False, 0)
         title_col.pack_start(self.display_subtitle, False, False, 0)
         header_row.pack_start(title_col, True, True, 0)
+
+        self.screen_btn = Gtk.Button(label="Connect BT First")
+        self.screen_btn.set_valign(Gtk.Align.CENTER)
+        self.screen_btn.set_size_request(150, 36)
+        self.screen_btn.connect("clicked", self._on_screen_toggle_clicked)
+        header_row.pack_end(self.screen_btn, False, False, 0)
         self.display_card.pack_start(header_row, False, False, 0)
 
         self.usb_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -523,7 +492,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self.display_options_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
         toggles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        self.screen_off_check = Gtk.CheckButton(label="Phone screen off (locks touch)")
+        self.screen_off_check = Gtk.CheckButton(label="Phone screen off (no touch)")
         self.screen_off_check.set_active(True)
         self.screen_off_check.connect("toggled", self._on_setting_changed)
 
@@ -645,16 +614,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             ("pill-ready", "pill-active", "pill-warn", "pill-error", "pill-muted"),
         )
 
-    def _selected_session_mode(self):
-        for mode_id, btn in self._mode_buttons.items():
-            if btn.get_active():
-                return mode_id
-        return "bt_only"
-
-    def _set_session_mode(self, mode_id):
-        btn = self._mode_buttons.get(mode_id) or self._mode_buttons["bt_only"]
-        btn.set_active(True)
-
     def _load_config_into_widgets(self):
         self._updating_ui = True
         try:
@@ -664,10 +623,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 preset = "default"
             self.preset_combo.set_active_id(preset)
 
-            mode = self._config.get("session_mode") or (
-                "bt_and_screen" if self._config.get("display_enabled") else "bt_only"
-            )
-            self._set_session_mode(mode)
             self.standby_check.set_active(bool(self._config.get("standby_on_connect", True)))
             self.grab_check.set_active(bool(self._config.get("grab", True)))
             self.screen_off_check.set_active(bool(self._config.get("display_screen_off", True)))
@@ -728,82 +683,85 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         mode_tag = "Keyboard + Mouse" if mode == "kbm" else "Gamepad"
         self.profile_meta_label.set_text(f"{mode_tag} · {bt_name}")
         self.profile_hint_label.set_text(desc)
-        uses_bt = self._selected_session_mode() != "screen_only"
-        running = self._session_proc is not None
-        self.mouse_combo.set_sensitive(uses_bt and mode == "kbm" and not running)
-        self.mouse_lbl.set_opacity(1.0 if (uses_bt and mode == "kbm") else 0.45)
+        self.mouse_combo.set_sensitive(mode == "kbm" and not self._bt_running)
+        self.mouse_lbl.set_opacity(1.0 if mode == "kbm" else 0.45)
+
+    def _bt_connected(self):
+        return self._bt_running and self._input_state in ("STANDBY", "ACTIVE")
 
     def _sync_action_sensitivity(self):
-        running = self._session_proc is not None
+        bt_running = self._bt_running
+        screen_running = self._screen_proc is not None
         busy = self._busy_task
-        selected_mode = self._selected_session_mode()
-        uses_bt = selected_mode != "screen_only"
-        uses_screen = selected_mode != "bt_only"
+        bt_connected = self._bt_connected()
 
-        for btn in self._mode_buttons.values():
-            btn.set_sensitive(not running)
-        self.standby_check.set_sensitive(uses_bt and not running)
-        self.preset_combo.set_sensitive(uses_bt and not running)
-        self.input_card.set_sensitive(uses_bt and not running)
-        self.display_options_box.set_sensitive(uses_screen and not running)
-
-        if selected_mode == "bt_only":
-            self.display_subtitle.set_text("Disabled in BT Only mode")
-        elif selected_mode == "screen_only":
-            self.display_subtitle.set_text(
-                "Mirror screen via scrcpy (uncheck screen off to click/type)"
-            )
-        else:
-            self.display_subtitle.set_text("USB mirror alongside Bluetooth input")
-
-        self.doctor_btn.set_sensitive(not running and not busy)
+        self.preset_combo.set_sensitive(not bt_running and not busy)
+        self.keyboard_combo.set_sensitive(not bt_running and not busy)
+        self.standby_check.set_sensitive(not bt_running and not busy)
+        self.grab_check.set_sensitive(not bt_running and not busy)
+        self.doctor_btn.set_sensitive(not bt_running and not busy)
         self.refresh_btn.set_sensitive(not busy)
-        self.bluez_fix_btn.set_sensitive(not running and not busy)
-        self.bluez_restore_btn.set_sensitive(not running and not busy)
-        self.bluez_forget_btn.set_sensitive(not running and not busy)
-        self.start_btn.set_sensitive(not busy or running)
+        self.bluez_fix_btn.set_sensitive(not bt_running and not busy)
+        self.bluez_restore_btn.set_sensitive(not bt_running and not busy)
+        self.bluez_forget_btn.set_sensitive(not bt_running and not busy)
+        self.start_btn.set_sensitive(not busy or bt_running)
 
-        if running:
-            self.start_btn.set_label("Stop Session")
+        self.display_options_box.set_sensitive(not screen_running)
+
+        if bt_running:
+            self.start_btn.set_label("Stop BT")
             self.start_btn.get_style_context().remove_class("suggested-action")
             self.start_btn.get_style_context().add_class("destructive-action")
-
-            if self._session_mode_running == "screen_only":
-                self.capture_btn.hide()
-                self.session_hint_label.set_text("Mobile screen mirror active")
+            self.capture_btn.show()
+            if self._input_state == "ACTIVE":
+                self.capture_btn.set_label("Pause Input -> PC")
+                self.capture_btn.set_sensitive(True)
+                self.capture_btn.get_style_context().remove_class("suggested-action")
+                self.session_hint_label.set_text("Pause or RightCtrl+Esc returns to PC")
+                self._set_header_pill("Input -> Phone", "pill-active")
+            elif self._input_state == "STANDBY":
+                self.capture_btn.set_label("Send Input -> Phone")
+                self.capture_btn.set_sensitive(True)
+                self.capture_btn.get_style_context().add_class("suggested-action")
+                self.session_hint_label.set_text("BT paired · Keyboard stays on PC")
+                self._set_header_pill("BT Connected · Standby", "pill-ready")
             else:
-                self.capture_btn.show()
-                if self._input_state == "ACTIVE":
-                    self.capture_btn.set_label("Pause Input -> PC")
-                    self.capture_btn.set_sensitive(True)
-                    self.capture_btn.get_style_context().remove_class("suggested-action")
-                    self.session_hint_label.set_text("Pause or RightCtrl+Esc returns to PC")
-                    self._set_header_pill("Input -> Phone", "pill-active")
-                elif self._input_state == "STANDBY":
-                    self.capture_btn.set_label("Send Input -> Phone")
-                    self.capture_btn.set_sensitive(True)
-                    self.capture_btn.get_style_context().add_class("suggested-action")
-                    self.session_hint_label.set_text("BT paired · Keyboard stays on PC")
-                    self._set_header_pill("BT Connected · Standby", "pill-ready")
-                else:
-                    self.capture_btn.set_label("Waiting for BT...")
-                    self.capture_btn.set_sensitive(False)
-                    self.capture_btn.get_style_context().remove_class("suggested-action")
-                    self.session_hint_label.set_text("Pair or connect from phone Bluetooth")
-                    self._set_header_pill("Advertising BT...", "pill-active")
+                self.capture_btn.set_label("Waiting for BT...")
+                self.capture_btn.set_sensitive(False)
+                self.capture_btn.get_style_context().remove_class("suggested-action")
+                self.session_hint_label.set_text("Pair or connect from phone Bluetooth")
+                self._set_header_pill("Advertising BT...", "pill-active")
         else:
             self.capture_btn.hide()
+            self.start_btn.set_label("Start BT")
             self.start_btn.get_style_context().remove_class("destructive-action")
             self.start_btn.get_style_context().add_class("suggested-action")
-            if selected_mode == "screen_only":
-                self.start_btn.set_label("Start Mobile Screen")
-                self.session_hint_label.set_text("USB mirror without Bluetooth")
-            elif selected_mode == "bt_only":
-                self.start_btn.set_label("Start BT Only")
-                self.session_hint_label.set_text("Bluetooth HID without USB mirror")
-            else:
-                self.start_btn.set_label("Start BT + Screen")
-                self.session_hint_label.set_text("Bluetooth HID + USB mirror")
+            self.session_hint_label.set_text("Step 1: Turn on Bluetooth first")
+            if self.status_pill.get_text() in (
+                "Input -> Phone",
+                "BT Connected · Standby",
+                "Advertising BT...",
+            ):
+                self._set_header_pill("Bluetooth Ready", "pill-ready")
+
+        if screen_running:
+            self.screen_btn.set_label("Stop USB Screen")
+            self.screen_btn.set_sensitive(True)
+            self.screen_btn.get_style_context().remove_class("suggested-action")
+            self.screen_btn.get_style_context().add_class("destructive-action")
+            self.display_subtitle.set_text("USB scrcpy mirror is active")
+        elif bt_connected:
+            self.screen_btn.set_label("Start USB Screen")
+            self.screen_btn.set_sensitive(True)
+            self.screen_btn.get_style_context().remove_class("destructive-action")
+            self.screen_btn.get_style_context().add_class("suggested-action")
+            self.display_subtitle.set_text("Bluetooth connected · ready to launch scrcpy")
+        else:
+            self.screen_btn.set_label("Connect BT First")
+            self.screen_btn.set_sensitive(False)
+            self.screen_btn.get_style_context().remove_class("suggested-action")
+            self.screen_btn.get_style_context().remove_class("destructive-action")
+            self.display_subtitle.set_text("Step 2: Connect Bluetooth first, then launch USB screen")
 
         self._update_preset_details()
 
@@ -811,12 +769,9 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         if self._updating_ui:
             return
         preset = self._selected_preset()
-        session_mode = self._selected_session_mode()
         self._config["preset"] = preset
         self._config["device_name"] = default_bt_name(preset)
-        self._config["session_mode"] = session_mode
         self._config["standby_on_connect"] = self.standby_check.get_active()
-        self._config["display_enabled"] = session_mode != "bt_only"
 
         kb_id = self.keyboard_combo.get_active_id()
         if kb_id == "__auto__":
@@ -902,7 +857,7 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         )
 
     def _poll_usb_status(self):
-        if self._usb_check_inflight or self._session_proc is not None:
+        if self._usb_check_inflight or self._screen_proc is not None:
             return True
         self._usb_check_inflight = True
 
@@ -948,15 +903,15 @@ class BTPlayWindow(Gtk.ApplicationWindow):
 
         if bluez["configured"] and bluez["service_active"]:
             self.bluez_status_label.set_text("Gaming HID Ready")
-            if self._session_proc is None:
+            if not self._bt_running:
                 self._set_header_pill("Bluetooth Ready", "pill-ready")
         elif bluez["configured"]:
             self.bluez_status_label.set_text("Configured (service inactive)")
-            if self._session_proc is None:
+            if not self._bt_running:
                 self._set_header_pill("BlueZ Inactive", "pill-warn")
         else:
             self.bluez_status_label.set_text("Stock BlueZ (needs Gaming Mode)")
-            if self._session_proc is None:
+            if not self._bt_running:
                 self._set_header_pill("Needs BlueZ Setup", "pill-warn")
 
         if bonded:
@@ -968,14 +923,6 @@ class BTPlayWindow(Gtk.ApplicationWindow):
         self._apply_usb_info(usb_info)
         self._sync_action_sensitivity()
         return False
-
-    def _on_mode_btn_toggled(self, btn, _mode_id):
-        if self._updating_ui or not btn.get_active():
-            return
-        self._sync_action_sensitivity()
-        self._save_widget_config()
-        if self._selected_session_mode() != "bt_only":
-            self._poll_usb_status()
 
     def _on_preset_changed(self, _widget):
         if self._updating_ui:
@@ -992,14 +939,160 @@ class BTPlayWindow(Gtk.ApplicationWindow):
     def _on_clear_logs_clicked(self, _btn):
         self.log_buffer.set_text("")
 
-    def _run_one_shot(self, command, title, after=None):
-        if self._busy_task or self._session_proc is not None:
+    def _ensure_worker_and_send(self, payload, title, is_session=False):
+        if is_session:
+            if self._bt_running or self._busy_task:
+                return
+        elif self._busy_task or self._bt_running:
+            return
+
+        if is_session:
+            self._bt_running = True
+            self._input_state = "WAITING"
+        else:
+            self._busy_task = True
+        self._append_log(f"\n=== {title} ===\n")
+        self._sync_action_sensitivity()
+
+        proc = self._worker_proc
+        if proc is not None and proc.poll() is None and self._worker_ready:
+            self._write_worker_json(payload)
+            return
+
+        self._pending_worker_action = payload
+        if proc is not None and proc.poll() is None:
+            return
+
+        self._worker_ready = False
+        worker_cmd = _wrap_privileged(_cli_executable() + ["_worker"])
+        try:
+            self._worker_proc = subprocess.Popen(
+                worker_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception as exc:
+            self._append_log(f"[Failed to start helper: {exc}]\n")
+            self._pending_worker_action = None
+            self._bt_running = False
+            self._busy_task = False
+            self._input_state = "IDLE"
+            self._sync_action_sensitivity()
+            return
+
+        threading.Thread(
+            target=self._stream_worker_output,
+            args=(self._worker_proc,),
+            daemon=True,
+        ).start()
+
+    def _write_worker_json(self, payload):
+        proc = self._worker_proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write(json.dumps(payload) + "\n")
+            proc.stdin.flush()
+            return True
+        except OSError as exc:
+            self._append_log(f"[Worker write failed: {exc}]\n")
+            return False
+
+    def _stream_worker_output(self, proc):
+        try:
+            for line in proc.stdout:
+                stripped = line.strip()
+                if stripped == "WORKER_EVENT:READY":
+                    GLib.idle_add(self._on_worker_ready, proc)
+                elif stripped.startswith("INPUT_STATE:"):
+                    state_name = stripped.split(":", 1)[1].strip()
+                    GLib.idle_add(self._handle_input_state_marker, state_name)
+                elif stripped.startswith("WORKER_EVENT:SESSION_DONE:"):
+                    rc = int(stripped.split(":", 2)[2])
+                    GLib.idle_add(self._on_bt_session_done, rc)
+                elif stripped.startswith("WORKER_EVENT:TASK_DONE:"):
+                    rc = int(stripped.split(":", 2)[2])
+                    GLib.idle_add(self._on_worker_task_done, rc)
+                else:
+                    GLib.idle_add(self._append_log, line)
+        except Exception:
+            pass
+        rc = proc.wait()
+        GLib.idle_add(self._on_worker_exited, proc, rc)
+
+    def _on_worker_ready(self, proc):
+        if self._worker_proc is not proc:
+            return False
+        self._worker_ready = True
+        pending = self._pending_worker_action
+        self._pending_worker_action = None
+        if pending is not None:
+            self._write_worker_json(pending)
+        return False
+
+    def _handle_input_state_marker(self, new_state):
+        self._input_state = new_state
+        if self._bt_running:
+            self._sync_action_sensitivity()
+        return False
+
+    def _on_bt_session_done(self, rc):
+        self._bt_running = False
+        self._input_state = "IDLE"
+        if self._screen_proc is not None:
+            self._stop_screen_mirror()
+        if rc == 0:
+            self._append_log("\n[Bluetooth session stopped cleanly]\n")
+            self._set_header_pill("Bluetooth Ready", "pill-ready")
+        else:
+            self._append_log(f"\n[Bluetooth session exited with code {rc}]\n")
+            self._set_header_pill(f"Exited ({rc})", "pill-error")
+        self._sync_action_sensitivity()
+        self._refresh_all_async()
+        return False
+
+    def _on_worker_task_done(self, rc):
+        self._busy_task = False
+        self._append_log(f"[Done: exit code {rc}]\n")
+        self._sync_action_sensitivity()
+        self._refresh_all_async()
+        return False
+
+    def _on_worker_exited(self, proc, rc):
+        if self._worker_proc is not proc:
+            return False
+        self._worker_proc = None
+        self._worker_ready = False
+        self._pending_worker_action = None
+        was_running = self._bt_running
+        was_busy = self._busy_task
+        self._bt_running = False
+        self._busy_task = False
+        self._input_state = "IDLE"
+        if self._screen_proc is not None:
+            self._stop_screen_mirror()
+        if rc in (126, 127):
+            self._append_log("[Authentication cancelled]\n")
+            self._set_header_pill("Auth Cancelled", "pill-warn")
+        elif was_running or was_busy:
+            self._append_log(f"[Helper exited with code {rc}]\n")
+            self._set_header_pill("Bluetooth Ready" if rc == 0 else f"Exited ({rc})", "pill-ready" if rc == 0 else "pill-error")
+        self._sync_action_sensitivity()
+        self._refresh_all_async()
+        return False
+
+    def _run_unprivileged_task(self, command, title):
+        if self._busy_task or self._bt_running:
             return
         self._busy_task = True
         self._sync_action_sensitivity()
         self._append_log(f"\n=== {title} ===\n")
 
         def worker():
+            rc = 1
             try:
                 proc = subprocess.Popen(
                     command,
@@ -1011,75 +1104,84 @@ class BTPlayWindow(Gtk.ApplicationWindow):
                 for line in proc.stdout:
                     GLib.idle_add(self._append_log, line)
                 rc = proc.wait()
-                GLib.idle_add(self._append_log, f"[Done: exit code {rc}]\n")
             except Exception as exc:
                 GLib.idle_add(self._append_log, f"[Error: {exc}]\n")
             finally:
-                GLib.idle_add(self._finish_one_shot, after)
+                GLib.idle_add(self._on_worker_task_done, rc)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish_one_shot(self, after):
-        self._busy_task = False
-        self._sync_action_sensitivity()
-        self._refresh_all_async()
-        if after:
-            after()
-        return False
-
     def _on_doctor_clicked(self, _btn):
-        self._run_one_shot(_cli_executable() + ["doctor"], "System Doctor")
+        self._run_unprivileged_task(_cli_executable() + ["doctor"], "System Doctor")
 
     def _on_bluez_setup_clicked(self, _btn):
-        self._run_one_shot(
-            _wrap_privileged(_cli_executable() + ["bluez", "setup"]),
+        self._ensure_worker_and_send(
+            {"cmd": "bluez_setup"},
             "Enable BlueZ Gaming HID Mode",
         )
 
     def _on_bluez_restore_clicked(self, _btn):
-        self._run_one_shot(
-            _wrap_privileged(_cli_executable() + ["bluez", "restore"]),
+        self._ensure_worker_and_send(
+            {"cmd": "bluez_restore"},
             "Restore Stock BlueZ",
         )
 
     def _on_bluez_forget_clicked(self, _btn):
-        self._run_one_shot(
-            _wrap_privileged(_cli_executable() + ["bluez", "forget"]),
+        self._ensure_worker_and_send(
+            {"cmd": "bluez_forget"},
             "Reset Bonded Phone Pairings",
         )
 
     def _on_capture_toggle_clicked(self, _btn):
-        proc = self._session_proc
-        if proc is None or proc.stdin is None:
+        if not self._bt_running:
             return
-        cmd = "RELEASE\n" if self._input_state == "ACTIVE" else "CAPTURE\n"
-        try:
-            proc.stdin.write(cmd)
-            proc.stdin.flush()
-        except Exception as exc:
-            self._append_log(f"[Failed to switch input state: {exc}]\n")
+        cmd = "release" if self._input_state == "ACTIVE" else "capture"
+        self._write_worker_json({"cmd": cmd})
 
     def _on_start_stop_clicked(self, _btn):
-        if self._session_proc is not None:
-            self._stop_session()
+        if self._bt_running:
+            self._stop_bt_session()
             return
-        self._start_session()
+        self._start_bt_session()
 
-    def _start_session(self):
+    def _start_bt_session(self):
         self._save_widget_config()
-        session_mode = self._selected_session_mode()
         kb_id = self.keyboard_combo.get_active_id()
-        kb_arg = None if not kb_id or kb_id == "__auto__" else kb_id
+        kb_arg = "" if not kb_id or kb_id == "__auto__" else kb_id
         mouse_id = self.mouse_combo.get_active_id()
-        mouse_arg = None if not mouse_id or mouse_id == "__auto__" else mouse_id
+        mouse_arg = "" if not mouse_id or mouse_id == "__auto__" else mouse_id
+        preset = self._selected_preset()
+        payload = {
+            "cmd": "start",
+            "preset": preset,
+            "device": kb_arg,
+            "mouse": mouse_arg,
+            "grab": self.grab_check.get_active(),
+            "standby": self.standby_check.get_active(),
+        }
+        self._ensure_worker_and_send(payload, f"Starting Bluetooth ({preset})", is_session=True)
 
-        cmd = _build_start_command(
-            preset=self._selected_preset(),
-            keyboard=kb_arg,
-            mouse=mouse_arg,
-            grab=self.grab_check.get_active(),
-            auto_setup=True,
-            display_enabled=session_mode != "bt_only",
+    def _stop_bt_session(self):
+        self._append_log("\n[Stopping Bluetooth session...]\n")
+        self.start_btn.set_sensitive(False)
+        self.capture_btn.set_sensitive(False)
+        self._stop_screen_mirror()
+        if not self._write_worker_json({"cmd": "stop_session"}):
+            self._bt_running = False
+            self._input_state = "IDLE"
+            self._sync_action_sensitivity()
+
+    def _on_screen_toggle_clicked(self, _btn):
+        if self._screen_proc is not None:
+            self._stop_screen_mirror()
+            return
+        self._start_screen_mirror()
+
+    def _start_screen_mirror(self):
+        if self._screen_proc is not None or not self._bt_connected():
+            return
+        self._save_widget_config()
+        cmd = _build_display_command(
             display_screen_off=self.screen_off_check.get_active(),
             display_audio=self.audio_check.get_active(),
             display_fullscreen=self.fullscreen_check.get_active(),
@@ -1088,105 +1190,67 @@ class BTPlayWindow(Gtk.ApplicationWindow):
             display_max_size=int(self.size_combo.get_active_id() or 0),
             display_video_codec=self.codec_combo.get_active_id() or "h264",
             display_serial=self._config.get("display_serial"),
-            session_mode=session_mode,
-            standby=self.standby_check.get_active(),
         )
-        full_cmd = cmd if session_mode == "screen_only" else _wrap_privileged(cmd)
-        header_title = (
-            "Mobile Screen Mirror"
-            if session_mode == "screen_only"
-            else f"{self._selected_preset()} ({session_mode})"
-        )
-        self._append_log(f"\n=== Starting {header_title} ===\n")
-
+        self._append_log("\n=== Starting USB Screen & Audio ===\n")
         try:
-            self._session_proc = subprocess.Popen(
-                full_cmd,
-                stdin=subprocess.PIPE if session_mode != "screen_only" else None,
+            self._screen_proc = subprocess.Popen(
+                cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
             )
         except Exception as exc:
-            self._append_log(f"[Failed to start: {exc}]\n")
-            self._session_proc = None
+            self._append_log(f"[Failed to start USB Screen: {exc}]\n")
+            self._screen_proc = None
             return
-
-        self._session_mode_running = session_mode
-        self._input_state = "WAITING" if session_mode != "screen_only" else "IDLE"
-        if session_mode == "screen_only":
-            self._set_header_pill("Mobile Screen Active", "pill-active")
-        else:
-            self._set_header_pill("Advertising BT...", "pill-active")
         self._sync_action_sensitivity()
         threading.Thread(
-            target=self._stream_session_output,
-            args=(self._session_proc,),
+            target=self._stream_screen_output,
+            args=(self._screen_proc,),
             daemon=True,
         ).start()
 
-    def _handle_input_state_marker(self, new_state):
-        self._input_state = new_state
-        if self._session_proc is not None:
-            self._sync_action_sensitivity()
-        return False
-
-    def _stream_session_output(self, proc):
+    def _stream_screen_output(self, proc):
+        rc = 0
         try:
             for line in proc.stdout:
-                stripped = line.strip()
-                if stripped.startswith("INPUT_STATE:"):
-                    state_name = stripped.split(":", 1)[1].strip()
-                    GLib.idle_add(self._handle_input_state_marker, state_name)
-                    continue
                 GLib.idle_add(self._append_log, line)
+            rc = proc.wait()
         except Exception:
-            pass
-        rc = proc.wait()
-        GLib.idle_add(self._on_session_exited, rc)
+            rc = 1
+        GLib.idle_add(self._on_screen_exited, proc, rc)
 
-    def _on_session_exited(self, rc):
-        self._session_proc = None
-        self._session_mode_running = None
-        self._input_state = "IDLE"
+    def _on_screen_exited(self, proc, rc):
+        if self._screen_proc is not proc:
+            return False
+        self._screen_proc = None
         if rc == 0:
-            self._append_log("\n[Session stopped cleanly]\n")
-            self._set_header_pill("Bluetooth Ready", "pill-ready")
+            self._append_log("[USB Screen closed]\n")
         else:
-            self._append_log(f"\n[Session exited with code {rc}]\n")
-            self._set_header_pill(f"Exited ({rc})", "pill-error")
+            self._append_log(f"[USB Screen exited with code {rc}]\n")
         self._sync_action_sensitivity()
-        self._refresh_all_async()
         return False
 
-    def _stop_session(self):
-        proc = self._session_proc
+    def _stop_screen_mirror(self):
+        proc = self._screen_proc
         if proc is None:
             return
-        self._append_log("\n[Stopping session...]\n")
-        self.start_btn.set_sensitive(False)
-        self.capture_btn.set_sensitive(False)
         try:
-            if proc.stdin:
-                proc.stdin.write("STOP\n")
-                proc.stdin.flush()
-            else:
-                proc.terminate()
+            proc.terminate()
         except Exception:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            pass
 
     def _on_delete_event(self, _window, _event):
-        if self._session_proc is not None:
-            self._stop_session()
-            deadline = time.monotonic() + 2.5
-            while self._session_proc is not None and time.monotonic() < deadline:
-                if self._session_proc.poll() is not None:
-                    break
-                time.sleep(0.05)
+        if self._screen_proc is not None:
+            self._stop_screen_mirror()
+        worker = self._worker_proc
+        if worker is not None and worker.poll() is None:
+            self._write_worker_json({"cmd": "quit"})
+            try:
+                worker.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                pass
         return False
 
 

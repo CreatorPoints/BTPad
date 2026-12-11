@@ -6,6 +6,7 @@ LIB_DIR="/usr/local/lib/btplay"
 BIN_PATH="/usr/local/bin/btplay"
 DESKTOP_PATH="/usr/local/share/applications/btplay.desktop"
 ICON_PATH="/usr/local/share/icons/hicolor/scalable/apps/btplay.svg"
+POLICY_PATH="/usr/share/polkit-1/actions/dev.btplay.pkexec.policy"
 SCRCPY_LIB_DIR="/usr/local/lib/scrcpy"
 SCRCPY_BIN_PATH="/usr/local/bin/scrcpy"
 SCRCPY_VERSION="5.0.1"
@@ -56,7 +57,7 @@ for arg in "$@"; do
 done
 
 if [[ "${MODE}" == "uninstall" ]]; then
-    run_root rm -f "${BIN_PATH}" "${SCRCPY_BIN_PATH}" "${DESKTOP_PATH}" "${ICON_PATH}"
+    run_root rm -f "${BIN_PATH}" "${SCRCPY_BIN_PATH}" "${DESKTOP_PATH}" "${ICON_PATH}" "${POLICY_PATH}"
     run_root rm -rf "${LIB_DIR}" "${SCRCPY_LIB_DIR}"
     echo "Removed btplay from ${BIN_PATH}"
     exit 0
@@ -149,6 +150,10 @@ fi
 if [[ -f "${REPO_DIR}/assets/btplay.svg" ]]; then
     run_root mkdir -p "$(dirname "${ICON_PATH}")"
     run_root install -m 644 "${REPO_DIR}/assets/btplay.svg" "${ICON_PATH}"
+fi
+if [[ -f "${REPO_DIR}/assets/dev.btplay.pkexec.policy" ]]; then
+    run_root mkdir -p "$(dirname "${POLICY_PATH}")"
+    run_root install -m 644 "${REPO_DIR}/assets/dev.btplay.pkexec.policy" "${POLICY_PATH}"
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     run_root update-desktop-database /usr/local/share/applications >/dev/null 2>&1 || true

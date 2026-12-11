@@ -78,10 +78,12 @@ Open **BTPlay** from your Linux Applications menu, or run:
 btplay gui
 ```
 
-1. Choose your mode at the top: **BT Only**, **Mobile Screen**, or **BT + Mobile Screen**.
-2. Leave **Standby on BT pair** checked if you want Bluetooth to pair without immediately locking your keyboard/mouse to the phone.
-3. Click **Start BT Only** / **Start BT + Screen** / **Start Mobile Screen**.
-4. Once Bluetooth connects, click **Send Input -> Phone** whenever you are ready to type/play on the phone (and click **Pause Input -> PC** or press `Pause` or `RightCtrl+Esc` anytime to return input to your PC).
+1. Pick your **Game Profile** (`default`, `kbm`, `efootball`, `minecraft`, or a custom profile).
+2. Click **Start BT** and authorize once (authenticated helper persists for the session + Polkit `auth_admin_keep` policy). Only Bluetooth starts first so your phone stays unlocked for pairing.
+3. Pair/connect your phone to **`Default BTPlay`**, **`KBM BTPlay`**, **`eFootball BTPlay`**, or **`Minecraft BTPlay`**.
+4. Once Bluetooth connects:
+   - Click **Start USB Screen** in card 2 whenever you want USB `scrcpy` screen & audio (with **Phone screen off** keeping touch/click control disabled).
+   - Click **Send Input -> Phone** whenever you are ready to forward keyboard/mouse (click **Pause Input -> PC** or press `Pause` or `RightCtrl+Esc` anytime to return to PC).
 
 > [!NOTE]
 > If you previously paired your PC under a different profile (for example switching between Gamepad and Keyboard+Mouse, or from a stock laptop Bluetooth pairing), unpair/forget it on the phone first—or click **Reset Pairings** (`sudo btplay bluez forget`)—so Android refreshes the HID descriptor.

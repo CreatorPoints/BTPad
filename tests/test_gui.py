@@ -5,7 +5,7 @@ from btplay.cli import main
 
 
 class TestGuiHelpers(unittest.TestCase):
-    def test_build_start_command_bt_and_screen_with_standby(self):
+    def test_build_start_command_bluetooth_standby(self):
         with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
             cmd = gui._build_start_command(
                 preset="kbm",
@@ -13,16 +13,6 @@ class TestGuiHelpers(unittest.TestCase):
                 mouse="/dev/input/event5",
                 grab=True,
                 auto_setup=True,
-                display_enabled=True,
-                display_screen_off=True,
-                display_audio=True,
-                display_fullscreen=False,
-                display_max_fps=60,
-                display_bit_rate="8M",
-                display_max_size=1280,
-                display_video_codec="h264",
-                display_serial="XYZ123",
-                session_mode="bt_and_screen",
                 standby=True,
             )
             self.assertEqual(
@@ -39,24 +29,12 @@ class TestGuiHelpers(unittest.TestCase):
                     "/dev/input/event5",
                     "--standby",
                     "--auto-setup",
-                    "--display",
-                    "--max-fps",
-                    "60",
-                    "--bit-rate",
-                    "8M",
-                    "--max-size",
-                    "1280",
-                    "--video-codec",
-                    "h264",
-                    "--serial",
-                    "XYZ123",
                 ],
             )
 
-    def test_build_start_command_screen_only_mode(self):
+    def test_build_display_command_screen_off_and_on(self):
         with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
-            cmd_screen_on = gui._build_start_command(
-                session_mode="screen_only",
+            cmd_screen_on = gui._build_display_command(
                 display_screen_off=False,
                 display_audio=True,
                 display_fullscreen=True,
@@ -80,10 +58,14 @@ class TestGuiHelpers(unittest.TestCase):
                 ],
             )
 
-            cmd_screen_off = gui._build_start_command(
-                session_mode="screen_only",
+            cmd_screen_off = gui._build_display_command(
                 display_screen_off=True,
                 display_audio=False,
+                display_max_fps=60,
+                display_bit_rate="8M",
+                display_max_size=1280,
+                display_video_codec="h264",
+                display_serial="XYZ123",
             )
             self.assertEqual(
                 cmd_screen_off,
@@ -95,44 +77,31 @@ class TestGuiHelpers(unittest.TestCase):
                     "60",
                     "--bit-rate",
                     "8M",
+                    "--max-size",
+                    "1280",
                     "--video-codec",
                     "h264",
-                ],
-            )
-
-    def test_build_start_command_bluetooth_only(self):
-        with patch("btplay.gui._cli_executable", return_value=["/usr/local/bin/btplay"]):
-            cmd = gui._build_start_command(
-                preset="efootball",
-                grab=True,
-                auto_setup=True,
-                session_mode="bt_only",
-                standby=True,
-            )
-            self.assertEqual(
-                cmd,
-                [
-                    "/usr/local/bin/btplay",
-                    "start",
-                    "--preset",
-                    "efootball",
-                    "--stdin-stop",
-                    "--standby",
-                    "--auto-setup",
+                    "--serial",
+                    "XYZ123",
                 ],
             )
 
     def test_wrap_privileged_uses_pkexec_for_non_root(self):
         with patch("btplay.gui.os.geteuid", return_value=1000):
             with patch("btplay.gui.shutil.which", return_value="/usr/bin/pkexec"):
-                wrapped = gui._wrap_privileged(["/usr/local/bin/btplay", "start"])
-                self.assertEqual(wrapped, ["/usr/bin/pkexec", "/usr/local/bin/btplay", "start"])
+                wrapped = gui._wrap_privileged(["/usr/local/bin/btplay", "_worker"])
+                self.assertEqual(wrapped, ["/usr/bin/pkexec", "/usr/local/bin/btplay", "_worker"])
 
     def test_cli_gui_dispatches_launch_gui(self):
         with patch("btplay.gui.launch_gui", return_value=0) as mock_launch:
             code = main(["gui"])
             self.assertEqual(code, 0)
             mock_launch.assert_called_once()
+
+    def test_worker_requires_root(self):
+        with patch("btplay.cli.os.geteuid", return_value=1000):
+            code = main(["_worker"])
+            self.assertEqual(code, 1)
 
     def test_app_activate_calls_show_all_and_present(self):
         app = gui.BTPlayApplication()
